@@ -28223,6 +28223,9 @@ def main() -> None:
     # FUGO: disconnect watchdog (requirement 1); all logic lives in artisanlib/fugo_disconnect.py
     from artisanlib.fugo_disconnect import install_disconnect_watchdog
     install_disconnect_watchdog(appWindow)
+    # FUGO: playback takeover/resume and set point editing (requirements 2 and 3); all logic lives in artisanlib/fugo_playback.py
+    from artisanlib.fugo_playback import install_playback_panel
+    install_playback_panel(appWindow)
 
     app.setActivationWindow(appWindow,activateOnMessage=False) # set the activation window for the QtSingleApplication
 
