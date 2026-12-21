@@ -29,6 +29,7 @@ __lazy_modules__ = { 'asyncio', 'pymodbus.framer.rtu' }
 
 import asyncio
 import logging
+import time # FUGO: disconnect watchdog timestamp
 
 from pymodbus.framer.rtu import FramerRTU
 from collections.abc import Callable
@@ -176,7 +177,8 @@ class Santoker(AsyncComm):
 
     __slots__ = [ 'HEADER', '_charge_handler', '_dry_handler', '_fcs_handler', '_scs_handler', '_drop_handler', '_board',
                     '_legacy_bt', '_legacy_et', '_bt', '_et', '_bt_ror', '_et_ror', '_ir',
-                    '_power', '_air', '_drum', '_CHARGE', '_DRY', '_FCs', '_SCs', '_DROP', '_connect_using_ble', '_ble_client' ]
+                    '_power', '_air', '_drum', '_CHARGE', '_DRY', '_FCs', '_SCs', '_DROP', '_connect_using_ble', '_ble_client',
+                    '_last_temp_time' ] # FUGO: _last_temp_time added for the disconnect watchdog
 
     def __init__(self, host:str = '127.0.0.1', port:int = 8080, serial:'SerialSettings|None' = None,
                 connect_using_ble:bool = False,
@@ -214,6 +216,10 @@ class Santoker(AsyncComm):
         self._air:int = -1      # fan speed in % [0-100]
         self._drum:int = -1     # drum speed in % [0-100]
 
+        # FUGO: time.monotonic() of the last BT/ET reading received from the machine (0 if none yet);
+        # read by artisanlib/fugo_disconnect.py to detect a silent connection (readings above keep their last value)
+        self._last_temp_time:float = 0.0
+
         # current roast state
         self._CHARGE:bool = False
         self._DRY:bool = False
@@ -250,6 +256,8 @@ class Santoker(AsyncComm):
         return self._legacy_bt
     def getETlegacy(self) -> float:
         return self._legacy_et
+    def getLastTempTime(self) -> float: # FUGO: see _last_temp_time
+        return self._last_temp_time
 
     def resetReadings(self) -> None:
         self._board = -1
@@ -278,6 +286,8 @@ class Santoker(AsyncComm):
                 value = - value
         else:
             value = int.from_bytes(data, 'big')
+        if target in {self.BT, self.ET, self.LEGACY_BT, self.LEGACY_ET}: # FUGO: disconnect watchdog
+            self._last_temp_time = time.monotonic()
 #        if self._logging:
 #            _log.debug('register_reading(%s,%s)',target,value)
         if target == self.BOARD:

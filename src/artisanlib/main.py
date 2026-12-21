@@ -28220,6 +28220,10 @@ def main() -> None:
 
     appWindow = ApplicationWindow(locale=locale_str, artisanviewerFirstStart=artisanviewerFirstStart)
 
+    # FUGO: disconnect watchdog (requirement 1); all logic lives in artisanlib/fugo_disconnect.py
+    from artisanlib.fugo_disconnect import install_disconnect_watchdog
+    install_disconnect_watchdog(appWindow)
+
     app.setActivationWindow(appWindow,activateOnMessage=False) # set the activation window for the QtSingleApplication
 
 
