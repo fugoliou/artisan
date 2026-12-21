@@ -30,6 +30,14 @@ class FakeQmc:
         self.replayedBackgroundEvents:set[int] = set()
         self.specialeventplayback = [True, False, False, True]
         self.replayType = 0
+        # background BT: drops from 200 to 100 at the turning point (60s), then rises 0.25 C/s
+        self.temp2B = [200 - (100/60)*t if t <= 60 else 100 + (t - 60)*0.25 for t in range(600)]
+        self.stemp2B = list(self.temp2B)
+        self.temp1B = list(self.temp2B)
+        self.stemp1B = list(self.temp2B)
+        self.ctemp1:list[float] = []
+        self.ctemp2:list[float] = []
+        self.TPalarmtimeindex:Any = None
         self.flagstart = False
         self.timeindex = [-1, 0, 0, 0, 0, 0, 0, 0]
         self.roastbatchnr = 0
@@ -206,3 +214,34 @@ def test_no_copy_without_drop_or_changes(ctl:PlaybackController, tmp_path:Any) -
     qmc.flagstart = False            # OFF without DROP: aborted roast
     ctl.watch_roast_end()
     assert os.listdir(str(tmp_path)) == ['a.alog']
+
+
+def test_groups_and_event_temp(ctl:PlaybackController) -> None:
+    assert ctl.groups() == [[0, 1], [2], [3], [4]]     # the two events at the same sample form one set point
+    assert ctl.background_tp() == 60
+    assert ctl.event_temp(2) == 135.0                 # 100 + (200-60)*0.25
+
+def test_move_by_temperature(ctl:PlaybackController) -> None:
+    qmc:Any = ctl.aw.qmc
+    qmc.replayType = 1
+    ctl.move_group([2], 5, by_temp=True)              # +5 C at 0.25 C/s = 20 samples later
+    assert qmc.backgroundEvents[2] == 220
+    ctl.move_group([2], -10, by_temp=True)
+    assert qmc.backgroundEvents[2] == 180
+    ctl.move_group([0, 1], 2, by_temp=True)           # a set point of two events moves as one
+    assert qmc.backgroundEvents[0] == qmc.backgroundEvents[1] == 108
+
+def test_resume_by_temperature_keeps_events_not_yet_reached(ctl:PlaybackController) -> None:
+    qmc:Any = ctl.aw.qmc
+    qmc.replayType = 1
+    start_roast(ctl, 320)            # by time the events at 100, 200 and 300 are in the past
+    qmc.TPalarmtimeindex = 70
+    qmc.ctemp2 = [140.0]             # but the roast runs behind: BT 140 is where the background was at 220s
+    assert ctl.temp_phase()
+    ctl.enter_manual()
+    assert [ctl.executed(i) for i in range(5)] == [True, True, True, False, False]
+    ctl.resume_playback()
+    assert qmc.replayedBackgroundEvents == {0, 1, 2}   # event 3 (160 C) stays pending although its time has passed
+    # a pending set point cannot be moved below the temperature the roast is at
+    ctl.move_group([3], -100, by_temp=True)
+    assert qmc.stemp2B[qmc.backgroundEvents[3]] > 140.0
