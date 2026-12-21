@@ -2,7 +2,7 @@
 # ABOUT
 # FUGO CAFFE modification of Artisan (Coffed 5kg):
 #   requirement 2  pause background event playback (manual takeover) and resume it
-#   requirement 3  edit the not yet executed background playback events while roasting (strip above the chart)
+#   requirement 3  edit the not yet executed background playback events while roasting (list in the right hand panel)
 #
 # Everything here drives Artisan's own machinery and adds no communication of its own:
 #   pause/resume   qmc.turn_playback_event_OFF() / qmc.turn_playback_event_ON()
@@ -12,6 +12,8 @@
 #
 # Integration point in the original Artisan code (keep on upstream merges):
 #   artisanlib/main.py   install_playback_panel(appWindow) right after the ApplicationWindow is created
+#
+# install_playback_panel() also moves Artisan's temperature readouts to a row above the chart (move_readouts_above_chart)
 #
 # LICENSE
 # This program or module is free software: you can redistribute it and/or modify
@@ -33,8 +35,8 @@ from typing import Final, TYPE_CHECKING
 
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import (QAbstractItemView, QDockWidget, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractItemView, QBoxLayout, QDockWidget, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+    QPushButton, QSizePolicy, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from artisanlib.util import deserialize, serialize, encodeLocalStrict
 
@@ -47,6 +49,9 @@ REFRESH_MS: Final[int] = 300
 VALUE_STEP: Final[int] = 5   # +/- buttons change a value by this much
 TIME_STEP: Final[int] = 5    # +/- buttons move an event by this many seconds
 TEMP_STEP: Final[int] = 1    # +/- buttons move an event by this many degrees of the background temperature
+
+# event types not shown in the panel (they are still replayed and recorded by Artisan as set up)
+HIDDEN_EVENT_NAMES: Final[tuple[str, ...]] = ('滾筒', 'Drum')
 
 # FUGO CAFFE design tokens
 NAVY: Final[str] = '#20275E'
@@ -191,6 +196,7 @@ class PlaybackController:
         flags = qmc.specialeventplayback if self.playback_configured() else [True]*4
         n = min(len(qmc.backgroundEvents), len(qmc.backgroundEtypes), len(qmc.backgroundEvalues))
         return [i for i in range(n) if 0 <= qmc.backgroundEtypes[i] < 4 and flags[qmc.backgroundEtypes[i]]
+                    and qmc.Betypesf(qmc.backgroundEtypes[i]) not in HIDDEN_EVENT_NAMES
                     and 0 <= qmc.backgroundEvents[i] < len(qmc.timeB)]
 
     def charge_time(self) -> float:
@@ -453,172 +459,179 @@ def step_button(text:str, tip:str) -> QPushButton:
     return b
 
 
-class SetpointStrip(QDockWidget):
-    """Requirement 3: the set points of the background curve, shown above the chart.
-    One column per set point with time, temperature and the value of each replayed event type.
-    Tap a column to change it with the controls on the right."""
+class SetpointList(QWidget):
+    """Requirement 3: the set points of the background curve, listed in the right hand panel.
+    One row per set point with time, temperature and the value of each replayed event type.
+    Tap a row to open its controls right below it."""
 
     def __init__(self, aw:'ApplicationWindow', controller:PlaybackController) -> None:
-        super().__init__('設定點', aw)
+        super().__init__()
         self.aw = aw
         self.c = controller
         self._groups:list[list[int]] = []
         self._types:list[int] = []
         self._selected:int|None = None      # an event index of the selected set point
+        self._editor_row:int = -1
+        self._built:tuple[object, ...]|None = None
         self._first_pending:int = -1
-        self.setObjectName('fugoSetpointStrip')
-        self.setAllowedAreas(Qt.DockWidgetArea.TopDockWidgetArea | Qt.DockWidgetArea.BottomDockWidgetArea)
-        self.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+        self._move_label:QLabel|None = None
+        self._spins:dict[int, QSpinBox] = {}
 
-        body = QWidget()
-        body.setObjectName('fugoStripBody')
-        body.setStyleSheet(PANEL_STYLE + 'QWidget#fugoStripBody { background: #FFFFFF; }'
-            'QPushButton#step { min-width: 34px; max-width: 34px; min-height: 30px; font-size: 18px; }'
-            'QSpinBox { font-size: 18px; min-height: 24px; min-width: 52px; max-width: 64px; padding: 2px; }')
-
-        self.table = QTableWidget(2, 0)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectColumns)
-        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.table.setShowGrid(True)
-        hh = self.table.horizontalHeader()
-        if hh is not None:
-            hh.setVisible(False)
-            hh.setDefaultSectionSize(66)
-            hh.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        vh = self.table.verticalHeader()
-        if vh is not None:
-            vh.setDefaultSectionSize(26)
-            vh.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        self.table.setStyleSheet(f'QTableWidget {{ border: 1px solid rgba(32,39,94,0.14); border-radius: 8px; background: #FFFFFF;'
-            f' gridline-color: rgba(32,39,94,0.10); font-family: {MONO_FONT}; font-size: 15px; font-weight: 600;'
-            f' selection-background-color: {NAVY}; selection-color: #FFFFFF; }}'
-            f'QHeaderView::section {{ background: {PAPER}; border: none; padding: 0 8px; color: {INK_MUTED};'
-            f' font-family: {HAN_FONT}; font-size: 13px; }}')
-        self.table.itemSelectionChanged.connect(self._selection_changed)
-
-        # editor of the selected set point
+        self.title = QLabel('設定點')
+        self.title.setStyleSheet(f'font-size: 15px; font-weight: 600; color: {NAVY};')
         self.mode = QLabel('')
         self.mode.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
-        self.temp_label = QLabel('--')
-        self.time_label = QLabel('--:--')
-        for lab in (self.temp_label, self.time_label):
-            lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            lab.setMinimumWidth(64)
-            lab.setStyleSheet(f'font-family: {MONO_FONT}; font-size: 18px; font-weight: 600; color: {NAVY};')
-        self.temp_minus = step_button('−', f'觸發溫度減 {TEMP_STEP} 度')
-        self.temp_plus = step_button('+', f'觸發溫度加 {TEMP_STEP} 度')
-        self.time_minus = step_button('−', f'提早 {TIME_STEP} 秒')
-        self.time_plus = step_button('+', f'延後 {TIME_STEP} 秒')
-        self.temp_minus.clicked.connect(lambda _=False: self._move(-TEMP_STEP, True))
-        self.temp_plus.clicked.connect(lambda _=False: self._move(TEMP_STEP, True))
-        self.time_minus.clicked.connect(lambda _=False: self._move(-TIME_STEP, False))
-        self.time_plus.clicked.connect(lambda _=False: self._move(TIME_STEP, False))
+        head = QHBoxLayout()
+        head.addWidget(self.title)
+        head.addStretch(1)
+        head.addWidget(self.mode)
+
+        self.table = QTableWidget(0, 2)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.table.setShowGrid(False)
+        vh = self.table.verticalHeader()
+        if vh is not None:
+            vh.setVisible(False)
+            vh.setDefaultSectionSize(34)
+        hh = self.table.horizontalHeader()
+        if hh is not None:
+            hh.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+            hh.setSectionsClickable(False)
+        self.table.setStyleSheet(f'QTableWidget {{ border: 1px solid rgba(32,39,94,0.14); border-radius: 8px; background: #FFFFFF;'
+            f' font-family: {MONO_FONT}; font-size: 16px; font-weight: 600; }}'
+            f'QHeaderView::section {{ background: #FFFFFF; border: none; border-bottom: 1px solid rgba(32,39,94,0.28); padding: 4px;'
+            f' color: {INK_MUTED}; font-family: {HAN_FONT}; font-size: 12px; }}')
+        self.table.cellClicked.connect(self._clicked)
+
+        self.legend = QLabel('灰＝已執行　藍底＝改過')
+        self.legend.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
         self.restore = QPushButton('全部還原')
         self.restore.clicked.connect(self._restore_all)
-        self.editor = QGridLayout()
-        self.editor.setHorizontalSpacing(4)
-        self.editor.setVerticalSpacing(4)
-        self.editor.addWidget(QLabel('溫度'), 0, 0)
-        self.editor.addWidget(self.temp_minus, 0, 1)
-        self.editor.addWidget(self.temp_label, 0, 2)
-        self.editor.addWidget(self.temp_plus, 0, 3)
-        self.editor.addWidget(QLabel('時間'), 1, 0)
-        self.editor.addWidget(self.time_minus, 1, 1)
-        self.editor.addWidget(self.time_label, 1, 2)
-        self.editor.addWidget(self.time_plus, 1, 3)
-        self.editor.setColumnMinimumWidth(4, 12)
-        self._value_widgets:dict[int, tuple[QLabel, QPushButton, QSpinBox, QPushButton]] = {}
-        self.editor.addWidget(self.mode, 2, 0, 1, 4)
-        self.editor.addWidget(self.restore, 2, 5, 1, 4)
+        foot = QHBoxLayout()
+        foot.addWidget(self.legend, 1)
+        foot.addWidget(self.restore)
 
-        layout = QHBoxLayout(body)
-        layout.setContentsMargins(10, 6, 10, 6)
-        layout.setSpacing(12)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.addLayout(head)
         layout.addWidget(self.table, 1)
-        layout.addLayout(self.editor)
-        self.setWidget(body)
+        layout.addLayout(foot)
 
         self._redraw_timer = QTimer(self)
         self._redraw_timer.setSingleShot(True)
         self._redraw_timer.setInterval(600)
         self._redraw_timer.timeout.connect(self.c.redraw)
-        self._timer = QTimer(self)
-        self._timer.setInterval(REFRESH_MS)
-        self._timer.timeout.connect(self.refresh)
-        self._timer.start()
-        self.refresh()
 
     # -- structure -------------------------------------------------------------
 
-    def _build_value_editors(self) -> None:
-        for widgets in self._value_widgets.values():
-            for w in widgets:
-                self.editor.removeWidget(w)
-                w.deleteLater()
-        self._value_widgets = {}
-        for k, etype in enumerate(self._types):
-            name = self.aw.qmc.Betypesf(etype)
-            label = QLabel(name)
-            minus = step_button('−', f'{name}減 {VALUE_STEP}')
-            plus = step_button('+', f'{name}加 {VALUE_STEP}')
+    def _selected_pos(self) -> int|None:
+        if self._selected is not None:
+            for pos, group in enumerate(self._groups):
+                if self._selected in group:
+                    return pos
+        return None
+
+    def _selected_group(self) -> list[int]:
+        pos = self._selected_pos()
+        return self._groups[pos] if pos is not None else []
+
+    def _table_row(self, pos:int) -> int:
+        return pos + 1 if 0 <= self._editor_row <= pos else pos
+
+    def _clicked(self, row:int, _col:int) -> None:
+        if row == self._editor_row:
+            return
+        pos = row - 1 if 0 <= self._editor_row < row else row
+        if 0 <= pos < len(self._groups):
+            group = self._groups[pos]
+            self._selected = None if self._selected in group else group[0]  # a second tap closes the controls
+            self.refresh()
+
+    def _editor(self, group:list[int]) -> QWidget:
+        """Controls of the selected set point: where it triggers and the values of its events."""
+        qmc = self.aw.qmc
+        box = QWidget()
+        box.setObjectName('fugoSetpointEditor')
+        box.setStyleSheet(f'QWidget#fugoSetpointEditor {{ background: #ECEEF6; border: 2px solid {NAVY}; border-top: none;'
+            ' border-bottom-left-radius: 8px; border-bottom-right-radius: 8px; }'
+            f'QLabel {{ font-family: {HAN_FONT}; font-size: 15px; font-weight: 400; background: transparent; }}')
+        grid = QGridLayout(box)
+        grid.setContentsMargins(10, 8, 10, 8)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(0, 1)
+        by_temp = self.c.by_temperature()
+        step, unit, name = (TEMP_STEP, '度', '溫度') if by_temp else (TIME_STEP, '秒', '時間')
+        minus = step_button('−', f'{name}減 {step} {unit}')
+        plus = step_button('+', f'{name}加 {step} {unit}')
+        minus.clicked.connect(lambda _=False: self._move(-step, by_temp))
+        plus.clicked.connect(lambda _=False: self._move(step, by_temp))
+        self._move_label = QLabel('')
+        self._move_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._move_label.setMinimumWidth(72)
+        self._move_label.setStyleSheet(f'font-family: {MONO_FONT}; font-size: 20px; font-weight: 600; color: {NAVY};')
+        grid.addWidget(QLabel(name), 0, 0)
+        grid.addWidget(minus, 0, 1)
+        grid.addWidget(self._move_label, 0, 2)
+        grid.addWidget(plus, 0, 3)
+        self._spins = {}
+        for row, i in enumerate(group, start=1):
+            etype = qmc.backgroundEtypes[i]
+            label = qmc.Betypesf(etype)
+            v_minus = step_button('−', f'{label}減 {VALUE_STEP}')
+            v_plus = step_button('+', f'{label}加 {VALUE_STEP}')
             spin = QSpinBox()
             spin.setRange(int(self.aw.eventslidermin[etype]), int(self.aw.eventslidermax[etype]))
             spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
             spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
             spin.setKeyboardTracking(False)
-            spin.setAccessibleName(name)
-            spin.valueChanged.connect(lambda v, t=etype: self._set_value(t, v))
-            minus.clicked.connect(lambda _=False, sp=spin: sp.setValue(sp.value() - VALUE_STEP))
-            plus.clicked.connect(lambda _=False, sp=spin: sp.setValue(sp.value() + VALUE_STEP))
-            row, col = k % 2, 5 + 4 * (k // 2)
-            for offset, w in enumerate((label, minus, spin, plus)):
-                self.editor.addWidget(w, row, col + offset)
-            self._value_widgets[etype] = (label, minus, spin, plus)
+            spin.setAccessibleName(label)
+            spin.setValue(self.c.event_value(i))
+            spin.valueChanged.connect(lambda v, i=i: self._set_value(i, v))
+            v_minus.clicked.connect(lambda _=False, sp=spin: sp.setValue(sp.value() - VALUE_STEP))
+            v_plus.clicked.connect(lambda _=False, sp=spin: sp.setValue(sp.value() + VALUE_STEP))
+            grid.addWidget(QLabel(label), row, 0)
+            grid.addWidget(v_minus, row, 1)
+            grid.addWidget(spin, row, 2)
+            grid.addWidget(v_plus, row, 3)
+            self._spins[i] = spin
+        return box
 
     def _rebuild(self) -> None:
         qmc = self.aw.qmc
-        types = sorted({qmc.backgroundEtypes[i] for g in self._groups for i in g})
-        if types != self._types:
-            self._types = types
-            self._build_value_editors()
-        self.table.blockSignals(True)
-        self.table.setRowCount(2 + len(self._types))
-        self.table.setVerticalHeaderLabels(['時間', '溫度'] + [qmc.Betypesf(t) for t in self._types])
-        self.table.setColumnCount(len(self._groups))
-        for col in range(len(self._groups)):
-            for row in range(self.table.rowCount()):
-                item = QTableWidgetItem('')
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.table.setItem(row, col, item)
-        column = self._selected_column()
-        if column is None:
-            self._selected = None
-            self.table.clearSelection()
-        else:
-            self.table.selectColumn(column)
-        self.table.blockSignals(False)
-        vh = self.table.verticalHeader()
-        hbar = self.table.horizontalScrollBar()
-        if vh is not None:
-            self.table.setFixedHeight(vh.defaultSectionSize() * self.table.rowCount() + (hbar.sizeHint().height() if hbar is not None else 16) + 4)
-
-    def _selected_column(self) -> int|None:
-        if self._selected is not None:
-            for col, group in enumerate(self._groups):
-                if self._selected in group:
-                    return col
-        return None
-
-    def _selected_group(self) -> list[int]:
-        col = self._selected_column()
-        return self._groups[col] if col is not None else []
-
-    def _selection_changed(self) -> None:
-        cols = {idx.column() for idx in self.table.selectedIndexes()}
-        self._selected = self._groups[min(cols)][0] if cols and min(cols) < len(self._groups) else None
-        self.refresh()
+        self._types = sorted({qmc.backgroundEtypes[i] for g in self._groups for i in g})
+        pos = self._selected_pos()
+        group = self._groups[pos] if pos is not None else []
+        if group and any(self.c.executed(i) for i in group):
+            pos, group, self._selected = None, [], None   # done: nothing left to change
+        self._editor_row = pos + 1 if pos is not None else -1
+        self._move_label = None
+        self._spins = {}
+        scroll = self.table.verticalScrollBar()
+        position = scroll.value() if scroll is not None else 0
+        self.table.clearSpans()
+        self.table.setRowCount(0) # drops all former items and the former controls
+        self.table.setColumnCount(2 + len(self._types))
+        self.table.setHorizontalHeaderLabels(['時間', '溫度'] + [qmc.Betypesf(t) for t in self._types])
+        self.table.setRowCount(len(self._groups) + (1 if group else 0))
+        for row in range(self.table.rowCount()):
+            if row == self._editor_row:
+                editor = self._editor(group)
+                self.table.setSpan(row, 0, 1, self.table.columnCount())
+                self.table.setCellWidget(row, 0, editor)
+                self.table.setRowHeight(row, editor.sizeHint().height())
+            else:
+                self.table.setRowHeight(row, 34)
+                for col in range(self.table.columnCount()):
+                    item = QTableWidgetItem('')
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    self.table.setItem(row, col, item)
+        if scroll is not None:
+            scroll.setValue(position)
 
     # -- actions -----------------------------------------------------------------
 
@@ -627,12 +640,11 @@ class SetpointStrip(QDockWidget):
         self._redraw_timer.start()
         self.refresh()
 
-    def _set_value(self, etype:int, value:int) -> None:
-        for i in self._selected_group():
-            if self.aw.qmc.backgroundEtypes[i] == etype and value != self.c.event_value(i):
-                self.c.set_event_value(i, value)
-                self._redraw_timer.start()
-        self.refresh()
+    def _set_value(self, i:int, value:int) -> None:
+        if value != self.c.event_value(i):
+            self.c.set_event_value(i, value)
+            self._redraw_timer.start()
+            self.refresh()
 
     def _restore_all(self) -> None:
         self.c.restore_all()
@@ -646,63 +658,90 @@ class SetpointStrip(QDockWidget):
             qmc = self.aw.qmc
             self.c.sync_background()
             groups = self.c.groups()
-            if groups != self._groups or self.table.columnCount() != len(groups):
+            selected = self._selected_group() if groups == self._groups else []
+            selected_done = bool(selected) and any(self.c.executed(i) for i in selected)
+            built = (tuple(tuple(g) for g in groups), self._selected, self.c.by_temperature(), selected_done,
+                tuple(qmc.Betypesf(t) for t in range(4)))
+            if built != self._built:
                 self._groups = groups
                 self._rebuild()
+                self._built = (built[0], self._selected, built[2], False, built[4])
             self.mode.setText(f'回放依據：{self.c.replay_mode()}')
             self.restore.setEnabled(self.c.any_modified())
             last:dict[int, int] = {}
             first_pending = -1
-            selected_col = self._selected_column()
-            for col, group in enumerate(self._groups):
+            selected_pos = self._selected_pos()
+            for pos, group in enumerate(self._groups):
+                row = self._table_row(pos)
                 done = all(self.c.executed(i) for i in group)
                 changed = any(self.c.modified(i) for i in group)
                 if not done and first_pending < 0:
-                    first_pending = col
+                    first_pending = pos
                 temp = self.c.event_temp(group[0])
                 own = {qmc.backgroundEtypes[i]: self.c.event_value(i) for i in group}
                 last.update(own)
                 texts = [format_time(self.c.event_time(group[0])), '--' if temp is None else f'{temp:.0f}°']
                 texts += [str(last[t]) if t in last else '–' for t in self._types]
-                for row, text in enumerate(texts):
+                is_selected = pos == selected_pos
+                for col, text in enumerate(texts):
                     item = self.table.item(row, col)
                     if item is None:
                         continue
                     item.setText(text)
-                    is_own = row < 2 or self._types[row - 2] in own
-                    if col == selected_col:
-                        continue # selection colours
-                    item.setForeground(QColor('#B3B8C7' if done else (INK if is_own else '#B3B8C7')))
-                    item.setBackground(QColor(SUNKEN if done else (CYAN_100 if changed else '#FFFFFF')))
+                    is_own = col < 2 or self._types[col - 2] in own
+                    if is_selected:
+                        item.setForeground(QColor('#FFFFFF' if is_own else '#8F96C4'))
+                        item.setBackground(QColor(NAVY))
+                    else:
+                        item.setForeground(QColor('#B3B8C7' if (done or not is_own) else INK))
+                        item.setBackground(QColor('#F4F6F7' if done else (CYAN_100 if changed else '#FFFFFF')))
+            if self._move_label is not None and selected_pos is not None:
+                first = self._groups[selected_pos][0]
+                temp = self.c.event_temp(first)
+                self._move_label.setText(('--' if temp is None else f'{temp:.0f}°') if self.c.by_temperature()
+                    else format_time(self.c.event_time(first)))
+            for i, spin in self._spins.items():
+                if not spin.hasFocus() and spin.value() != self.c.event_value(i):
+                    spin.blockSignals(True)
+                    spin.setValue(self.c.event_value(i))
+                    spin.blockSignals(False)
             if first_pending != self._first_pending:
                 self._first_pending = first_pending
-                if first_pending >= 0 and selected_col is None:
-                    item = self.table.item(0, first_pending)
+                if first_pending >= 0 and selected_pos is None:
+                    item = self.table.item(self._table_row(max(0, first_pending - 2)), 0)
                     if item is not None:
-                        self.table.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtCenter)
-            # editor
-            group = self._selected_group()
-            editable = bool(group) and not any(self.c.executed(i) for i in group)
-            if group:
-                temp = self.c.event_temp(group[0])
-                self.temp_label.setText('--' if temp is None else f'{temp:.0f}°')
-                self.time_label.setText(format_time(self.c.event_time(group[0])))
-            else:
-                self.temp_label.setText('--')
-                self.time_label.setText('--:--')
-            for w in (self.temp_minus, self.temp_plus, self.time_minus, self.time_plus):
-                w.setEnabled(editable)
-            own_events = {qmc.backgroundEtypes[i]: i for i in group}
-            for etype, (_label, minus, spin, plus) in self._value_widgets.items():
-                enabled = editable and etype in own_events
-                for w in (minus, spin, plus):
-                    w.setEnabled(enabled)
-                if etype in own_events and not spin.hasFocus() and spin.value() != self.c.event_value(own_events[etype]):
-                    spin.blockSignals(True)
-                    spin.setValue(self.c.event_value(own_events[etype]))
-                    spin.blockSignals(False)
+                        self.table.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtTop)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
+
+
+def move_readouts_above_chart(aw:'ApplicationWindow') -> None:
+    """Moves Artisan's temperature readouts (ET, BT, deltas, ...) from the right of the chart to a row above it.
+    The readout widgets themselves stay Artisan's own; only their container is re-placed."""
+    try:
+        frame = aw.lcdFrame
+        box = frame.layout()
+        item = aw.midlayout.itemAt(0)
+        chart_column = item.layout() if item is not None else None
+        if isinstance(box, QBoxLayout) and isinstance(chart_column, QBoxLayout):
+            aw.midlayout.removeWidget(frame)
+            box.setDirection(QBoxLayout.Direction.LeftToRight)
+            box.setSpacing(14)
+            box.setContentsMargins(0, 0, 5, 0)
+            for k in range(box.count()):
+                entry = box.itemAt(k)
+                if entry is not None and entry.widget() is not None:
+                    box.setAlignment(entry.widget(), Qt.AlignmentFlag.AlignVCenter)
+            # the trailing stretch of the original column now sits right of the readouts: move it to their left
+            last = box.itemAt(box.count() - 1)
+            if last is not None and last.spacerItem() is not None:
+                box.removeItem(last)
+                box.insertStretch(0, 1)
+            frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+            frame.setContentsMargins(5, 0, 10, 0)
+            chart_column.insertWidget(0, frame)
+    except Exception as e: # pylint: disable=broad-except
+        _log.exception(e)
 
 
 class PlaybackPanel(QDockWidget):
@@ -712,7 +751,7 @@ class PlaybackPanel(QDockWidget):
         super().__init__('回放控制', aw)
         self.aw = aw
         self.c = PlaybackController(aw)
-        self.strip = SetpointStrip(aw, self.c)
+        self.setpoints = SetpointList(aw, self.c)
         self._slider_signature:tuple[tuple[int, str, int, int], ...]|None = None
         self._spins:dict[int, QSpinBox] = {}
         self.setObjectName('fugoPlaybackPanel')
@@ -746,8 +785,8 @@ class PlaybackPanel(QDockWidget):
         layout.addWidget(self.hint)
         layout.addWidget(self.by_temp)
         layout.addWidget(self.sliders_box)
-        layout.addStretch(1)
-        body.setMinimumWidth(230)
+        layout.addWidget(self.setpoints, 1)
+        body.setMinimumWidth(340)
         self.setWidget(body)
 
         # a slider moved by hand is a manual takeover; these Qt signals only fire on user interaction,
@@ -812,7 +851,7 @@ class PlaybackPanel(QDockWidget):
             self.c.watch_roast_end()
             self.c.sync_background()
             signature = tuple((n, aw.qmc.etypesf(n), int(aw.eventslidermin[n]), int(aw.eventslidermax[n]))
-                    for n in range(4) if aw.eventslidervisibilities[n])
+                    for n in range(4) if aw.eventslidervisibilities[n] and aw.qmc.etypesf(n) not in HIDDEN_EVENT_NAMES)
             if signature != self._slider_signature:
                 self._slider_signature = signature
                 self._rebuild_sliders(signature)
@@ -824,6 +863,9 @@ class PlaybackPanel(QDockWidget):
                     spin.blockSignals(False)
             has_bg = self.c.has_background_events()
             self.by_temp.setVisible(has_bg and aw.qmc.replayType == 0)
+            self.setpoints.setVisible(has_bg)
+            if has_bg:
+                self.setpoints.refresh()
             mode = f'回放依據：{self.c.replay_mode()}。'
             if not has_bg:
                 self.status.setText('無背景事件')
@@ -854,5 +896,5 @@ def install_playback_panel(aw:'ApplicationWindow') -> PlaybackPanel:
     global _panel # pylint: disable=global-statement
     _panel = PlaybackPanel(aw)
     aw.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, _panel)
-    aw.addDockWidget(Qt.DockWidgetArea.TopDockWidgetArea, _panel.strip)
+    move_readouts_above_chart(aw)
     return _panel

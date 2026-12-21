@@ -53,6 +53,9 @@ class FakeQmc:
         self.backgroundPlaybackEvents = False
         self.replayedBackgroundEvents = set()
     @staticmethod
+    def Betypesf(n:int) -> str:
+        return ['風量', '滾筒', '風門', '火力', '--'][n]
+    @staticmethod
     def eventsInternal2ExternalValue(v:float) -> int:
         return round((v - 1) * 10)
     @staticmethod
@@ -245,3 +248,10 @@ def test_resume_by_temperature_keeps_events_not_yet_reached(ctl:PlaybackControll
     # a pending set point cannot be moved below the temperature the roast is at
     ctl.move_group([3], -100, by_temp=True)
     assert qmc.stemp2B[qmc.backgroundEvents[3]] > 140.0
+
+
+def test_drum_events_are_not_listed(ctl:PlaybackController) -> None:
+    qmc:Any = ctl.aw.qmc
+    qmc.specialeventplayback = [True, True, False, True]
+    qmc.backgroundEtypes = [0, 1, 3, 3, 0]
+    assert ctl.event_rows() == [0, 2, 3, 4]
