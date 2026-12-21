@@ -28218,6 +28218,10 @@ def main() -> None:
     locale_str = initialize_locale(app)
     _log.info('locale: %s',locale_str)
 
+    # FUGO: splash screen (branding); all logic lives in artisanlib/fugo_brand.py
+    from artisanlib.fugo_brand import show_splash, install_brand, close_splash
+    show_splash(app)
+
     appWindow = ApplicationWindow(locale=locale_str, artisanviewerFirstStart=artisanviewerFirstStart)
 
     # FUGO: disconnect watchdog (requirement 1); all logic lives in artisanlib/fugo_disconnect.py
@@ -28226,6 +28230,8 @@ def main() -> None:
     # FUGO: playback takeover/resume and set point editing (requirements 2 and 3); all logic lives in artisanlib/fugo_playback.py
     from artisanlib.fugo_playback import install_playback_panel
     install_playback_panel(appWindow)
+    # FUGO: top bar, colours, FUGO menu with the file manager (requirement 4 and branding)
+    install_brand(appWindow)
 
     app.setActivationWindow(appWindow,activateOnMessage=False) # set the activation window for the QtSingleApplication
 
@@ -28263,6 +28269,7 @@ def main() -> None:
         appWindow.sendmessage(QApplication.translate('Message', 'debug logging ON'))
 
     appWindow.show()
+    close_splash(appWindow) # FUGO
 
     try:
         if sys.argv and len(sys.argv) > 1:

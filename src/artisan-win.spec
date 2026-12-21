@@ -272,6 +272,11 @@ for tr in [
     copy_file(QT_TRANSL + '\\' + tr, TARGET + 'translations',False)
 
 
+# FUGO: the FUGO CAFFE logo files are loaded from the fugo_brand folder next to artisan.exe
+make_dir(TARGET + 'fugo_brand')
+for fugo_logo in ['logo-wordmark-white.png', 'logo-wordmark-navy.png', 'logo-wordmark-cyan.png']:
+    copy_file('fugo_brand\\' + fugo_logo, TARGET + 'fugo_brand')
+
 # YOCTO HACK BEGIN: manually copy over the dlls
 make_dir(TARGET + r'_internal\yoctopuce\cdll')
 copy_file(YOCTO_BIN + r'\yapi64.dll', TARGET + r'_internal\yoctopuce\cdll')

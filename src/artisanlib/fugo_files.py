@@ -1,0 +1,1233 @@
+#
+# ABOUT
+# FUGO CAFFE modification of Artisan (Coffed 5kg):
+#   requirement 4  file manager window
+#
+# One window to find, preview and apply roast records and background curves.
+# Two ways to pick a file, switchable at any time:
+#   大按鈕   origin -> kg -> files as large buttons (like a POS)
+#   清單     origin and kg quick buttons above a sortable table
+# All FUGO tags live in artisanlib/fugo_fileindex.py's index file; .alog files are never modified.
+# Loading goes through Artisan's own aw.loadbackgroundRedraw() / aw.loadFile().
+#
+# LICENSE
+# This program or module is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+
+import datetime
+import logging
+import os
+from dataclasses import dataclass, field
+from typing import Any, Final, TYPE_CHECKING
+
+from PyQt6.QtCore import QDate, QFile, QPointF, QRectF, Qt
+from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
+from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QGridLayout,
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QScrollArea, QStackedWidget,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+
+from artisanlib.util import deserialize, getDataDirectory
+from artisanlib.fugo_fileindex import (BACKGROUND, INDEX_FILENAME, NO_KG, RECORD, UNTAGGED, FileIndex, curve_points, extract_meta,
+    format_seconds, kg_label, kg_sort_key, norm, suggest_origin)
+
+if TYPE_CHECKING:
+    from artisanlib.main import ApplicationWindow # pylint: disable=unused-import
+
+_log: Final[logging.Logger] = logging.getLogger(__name__)
+
+NAVY: Final[str] = '#20275E'
+NAVY_HOVER: Final[str] = '#2C3576'
+CYAN: Final[str] = '#4FC3E9'
+CYAN_700: Final[str] = '#1B87B4'
+CYAN_100: Final[str] = '#DFF3FB'
+PAPER: Final[str] = '#F0F3F3'
+SUNKEN: Final[str] = '#EBEFF1'
+INK: Final[str] = '#33384A'
+INK_MUTED: Final[str] = '#6E748C'
+GOLD: Final[str] = '#C0B898'
+DANGER: Final[str] = '#A63A3A'
+LINE: Final[str] = 'rgba(32,39,94,0.14)'
+HAN_FONT: Final[str] = '"Noto Sans TC", "Microsoft JhengHei", sans-serif'
+MONO_FONT: Final[str] = '"IBM Plex Mono", Consolas, monospace'
+FAVOURITES: Final[str] = '★ 常用'
+
+STYLE: Final[str] = (
+    f'QDialog {{ background: {PAPER}; }}'
+    f'QWidget {{ font-family: {HAN_FONT}; color: {INK}; font-size: 14px; }}'
+    f'QPushButton {{ background: #FFFFFF; color: {NAVY}; border: 1px solid rgba(32,39,94,0.28); border-radius: 8px; padding: 7px 12px; }}'
+    f'QPushButton:hover {{ border-color: {NAVY}; background: #ECEEF6; }}'
+    f'QPushButton:disabled {{ color: {INK_MUTED}; background: #DCE2E5; border-color: transparent; }}'
+    f'QPushButton#primary {{ background: {NAVY}; color: #FFFFFF; border: none; font-size: 17px; font-weight: 600; padding: 12px; }}'
+    f'QPushButton#primary:hover {{ background: {NAVY_HOVER}; }}'
+    f'QPushButton#primary:disabled {{ background: #DCE2E5; color: {INK_MUTED}; }}'
+    f'QPushButton#danger {{ color: {DANGER}; border-color: {DANGER}; }}'
+    f'QPushButton#danger:hover {{ background: {DANGER}; color: #FFFFFF; }}'
+    f'QPushButton#danger:disabled {{ color: {INK_MUTED}; border-color: transparent; }}'
+    # quick buttons are pills
+    f'QPushButton#chip {{ border-radius: 16px; padding: 6px 16px; }}'
+    f'QPushButton#chip:checked {{ background: {CYAN}; border-color: {CYAN}; color: #14183C; font-weight: 600; }}'
+    f'QPushButton#seg {{ border-radius: 0; padding: 8px 18px; }}'
+    f'QPushButton#seg:checked {{ background: {NAVY}; color: #FFFFFF; border-color: {NAVY}; }}'
+    f'QPushButton#crumb {{ border: none; background: transparent; color: {CYAN_700}; font-size: 16px; padding: 4px 6px; }}'
+    f'QPushButton#crumb:disabled {{ color: {NAVY}; font-weight: 600; background: transparent; }}'
+    # large POS style buttons
+    f'QPushButton#tile {{ background: #FFFFFF; border: 1px solid {LINE}; border-radius: 16px; font-size: 20px; font-weight: 600;'
+    ' padding: 10px; text-align: center; }'
+    f'QPushButton#tile:hover {{ border-color: {NAVY}; }}'
+    f'QPushButton#tile:checked {{ background: {CYAN_100}; border: 2px solid {CYAN}; }}'
+    f'QLineEdit, QDateEdit, QComboBox {{ background: {SUNKEN}; border: 1px solid rgba(32,39,94,0.28); border-radius: 8px; padding: 6px 8px; }}'
+    f'QLineEdit:focus, QDateEdit:focus {{ border-color: {CYAN}; }}'
+    f'QTableWidget {{ background: #FFFFFF; alternate-background-color: {SUNKEN}; border: 1px solid {LINE}; border-radius: 8px;'
+    f' selection-background-color: {CYAN_100}; selection-color: {INK}; }}'
+    f'QHeaderView::section {{ background: #FFFFFF; border: none; border-bottom: 1px solid rgba(32,39,94,0.28); padding: 6px;'
+    f' color: {INK_MUTED}; font-size: 12px; }}'
+    'QScrollArea { border: none; background: transparent; }'
+    f'QWidget#card {{ background: #FFFFFF; border: 1px solid {LINE}; border-radius: 16px; }}'
+    'QWidget#header { background: #FFFFFF; }')
+
+
+def brand_file(name:str) -> str:
+    """Path of a file of the fugo_brand folder (next to artisan.py, or inside the packaged app)."""
+    here = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    candidates = [os.path.join(here, 'fugo_brand', name)]
+    try:
+        import sys
+        candidates.append(os.path.join(os.path.dirname(sys.executable), 'fugo_brand', name))
+        candidates.append(os.path.join(getattr(sys, '_MEIPASS', here), 'fugo_brand', name))
+    except Exception: # pylint: disable=broad-except
+        pass
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+    return candidates[0]
+
+def logo_label(name:str, height:int) -> QLabel:
+    """The FUGO CAFFE word mark as an image (never typeset), scaled to the given height."""
+    label = QLabel()
+    pix = QPixmap(brand_file(name))
+    if not pix.isNull():
+        ratio = QApplication.primaryScreen().devicePixelRatio() if QApplication.primaryScreen() is not None else 1.0
+        scaled = pix.scaledToHeight(round(height * ratio), Qt.TransformationMode.SmoothTransformation)
+        scaled.setDevicePixelRatio(ratio)
+        label.setPixmap(scaled)
+        label.setMinimumWidth(88)
+    label.setAccessibleName('FUGO CAFFÈ')
+    return label
+
+
+@dataclass
+class Entry:
+    path:str
+    kind:str
+    origin:str
+    kg:float|None
+    favourite:bool
+    meta:dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def name(self) -> str:
+        return os.path.splitext(os.path.basename(self.path))[0]
+
+    @property
+    def kg_group(self) -> str:
+        return kg_label(self.kg)
+
+    @property
+    def epoch(self) -> float:
+        epoch = float(self.meta.get('epoch') or 0)
+        if epoch <= 0:
+            try:
+                epoch = os.path.getmtime(self.path)
+            except OSError:
+                epoch = 0
+        return epoch
+
+    @property
+    def date_text(self) -> str:
+        return datetime.datetime.fromtimestamp(self.epoch).strftime('%Y-%m-%d %H:%M') if self.epoch > 0 else ''
+
+    def matches(self, words:list[str]) -> bool:
+        hay = ' '.join([self.name, self.origin, str(self.meta.get('title', '')), str(self.meta.get('beans', '')),
+            str(self.meta.get('batch', '')), str(self.meta.get('notes', ''))]).lower()
+        return all(w in hay for w in words)
+
+
+class CurvePreview(QWidget):
+    """Small drawing of the BT and ET curves of a profile between CHARGE and DROP."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.points:dict[str, list[float]] = {'t': [], 'bt': [], 'et': []}
+        self.setMinimumHeight(190)
+
+    def set_points(self, points:dict[str, list[float]]) -> None:
+        self.points = points
+        self.update()
+
+    def paintEvent(self, _event:Any) -> None: # pylint: disable=invalid-name
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        area = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+        p.setPen(QPen(QColor(32, 39, 94, 36), 1))
+        p.setBrush(QColor('#FFFFFF'))
+        p.drawRoundedRect(area, 8, 8)
+        t = self.points.get('t', [])
+        series = [(self.points.get('et', []), QColor(CYAN_700)), (self.points.get('bt', []), QColor(NAVY))]
+        values = [v for s, _ in series for v in s if v is not None and v > 0]
+        if len(t) < 2 or not values:
+            p.setPen(QColor(INK_MUTED))
+            p.drawText(area, Qt.AlignmentFlag.AlignCenter, '點一個檔案看曲線')
+            p.end()
+            return
+        plot = area.adjusted(40, 12, -12, -24)
+        lo, hi = min(values), max(values)
+        lo, hi = lo - (hi - lo) * 0.05, hi + (hi - lo) * 0.05
+        if hi <= lo:
+            hi = lo + 1
+        tmax = max(t[-1], 1.0)
+        p.setPen(QPen(QColor(32, 39, 94, 26), 1))
+        font = p.font()
+        font.setPixelSize(11)
+        p.setFont(font)
+        for k in range(5):
+            y = plot.bottom() - plot.height() * k / 4
+            p.setPen(QPen(QColor(32, 39, 94, 26), 1))
+            p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
+            p.setPen(QColor(INK_MUTED))
+            p.drawText(QRectF(area.left(), y - 8, 36, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f'{lo + (hi - lo) * k / 4:.0f}')
+        minutes = int(tmax // 60)
+        step = max(1, minutes // 6)
+        for m in range(0, minutes + 1, step):
+            x = plot.left() + plot.width() * (m * 60) / tmax
+            p.drawText(QRectF(x - 16, plot.bottom() + 4, 32, 16), Qt.AlignmentFlag.AlignCenter, str(m))
+        for data, colour in series:
+            if len(data) != len(t):
+                continue
+            poly = QPolygonF([QPointF(plot.left() + plot.width() * ti / tmax, plot.bottom() - plot.height() * (v - lo) / (hi - lo))
+                for ti, v in zip(t, data, strict=True) if v is not None and v > 0])
+            p.setPen(QPen(colour, 2))
+            p.drawPolyline(poly)
+        p.end()
+
+
+class OriginsDialog(QDialog):
+    """Add, order and remove the origin quick buttons."""
+
+    def __init__(self, parent:QWidget, index:FileIndex) -> None:
+        super().__init__(parent)
+        self.index = index
+        self.setWindowTitle('管理產區')
+        self.setStyleSheet(STYLE)
+        self.resize(360, 460)
+        self.list = QListWidget()
+        self.list.setStyleSheet(f'QListWidget {{ background: #FFFFFF; border: 1px solid {LINE}; border-radius: 8px; font-size: 16px; }}'
+            f'QListWidget::item {{ padding: 8px; }} QListWidget::item:selected {{ background: {CYAN_100}; color: {INK}; }}')
+        add = QPushButton('新增')
+        up = QPushButton('上移')
+        down = QPushButton('下移')
+        remove = QPushButton('移除')
+        remove.setObjectName('danger')
+        close = QPushButton('完成')
+        close.setObjectName('primary')
+        add.clicked.connect(self._add)
+        up.clicked.connect(lambda _=False: self._move(-1))
+        down.clicked.connect(lambda _=False: self._move(1))
+        remove.clicked.connect(self._remove)
+        close.clicked.connect(self.accept)
+        side = QVBoxLayout()
+        for b in (add, up, down, remove):
+            side.addWidget(b)
+        side.addStretch(1)
+        body = QHBoxLayout()
+        body.addWidget(self.list, 1)
+        body.addLayout(side)
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel('產區按鈕的順序就是這裡的順序。'))
+        layout.addLayout(body, 1)
+        layout.addWidget(close)
+        self._fill()
+
+    def _fill(self, select:str|None = None) -> None:
+        self.list.clear()
+        self.list.addItems(self.index.origins())
+        if select in self.index.origins():
+            self.list.setCurrentRow(self.index.origins().index(select))
+
+    def _current(self) -> str|None:
+        item = self.list.currentItem()
+        return item.text() if item is not None else None
+
+    def _add(self) -> None:
+        text, ok = QInputDialog.getText(self, '新增產區', '產區名稱')
+        if ok and text.strip():
+            self.index.add_origin(text.strip())
+            self._fill(text.strip())
+
+    def _move(self, delta:int) -> None:
+        origin = self._current()
+        if origin:
+            self.index.move_origin(origin, delta)
+            self._fill(origin)
+
+    def _remove(self) -> None:
+        origin = self._current()
+        if origin and QMessageBox.question(self, '移除產區', f'移除「{origin}」？\n標成這個產區的檔案會變回未分類，檔案本身不會刪除。') \
+                == QMessageBox.StandardButton.Yes:
+            self.index.remove_origin(origin)
+            self._fill()
+
+
+class AutosaveDialog(QDialog):
+    """Automatic naming of the roast records: sets Artisan's own autosave options."""
+
+    PRESETS: Final[tuple[tuple[str, str], ...]] = (
+        ('日期_豆名_批次', '~date_~title_~batch'),
+        ('批次_日期_時間（Artisan 預設）', '~batch_~date_~time'),
+        ('日期_時間_豆名_批次', '~date_~time_~title_~batch'),
+        ('豆名_批次_日期', '~title_~batch_~date'))
+
+    def __init__(self, parent:QWidget, aw:'ApplicationWindow') -> None:
+        super().__init__(parent)
+        self.aw = aw
+        self.setWindowTitle('自動存檔命名')
+        self.setStyleSheet(STYLE)
+        self.resize(560, 300)
+        qmc = aw.qmc
+        self.enabled = QCheckBox('烘完自動存檔（下豆後關閉記錄時）')
+        self.enabled.setChecked(bool(qmc.autosaveflag))
+        self.preset = QComboBox()
+        for label, template in self.PRESETS:
+            self.preset.addItem(label, template)
+        self.preset.addItem('自訂', '')
+        self.template = QLineEdit(str(qmc.autosaveprefix))
+        self.folder = QLineEdit(str(qmc.autosavepath))
+        browse = QPushButton('選資料夾')
+        browse.clicked.connect(self._browse)
+        self.preview = QLabel('')
+        self.preview.setStyleSheet(f'font-family: {MONO_FONT}; color: {NAVY};')
+        templates = [t for _, t in self.PRESETS]
+        self.preset.setCurrentIndex(templates.index(str(qmc.autosaveprefix)) if str(qmc.autosaveprefix) in templates else len(templates))
+        self.preset.currentIndexChanged.connect(self._preset_changed)
+        self.template.textChanged.connect(self._update_preview)
+        save = QPushButton('儲存')
+        save.setObjectName('primary')
+        save.clicked.connect(self._save)
+        cancel = QPushButton('取消')
+        cancel.clicked.connect(self.reject)
+        grid = QGridLayout()
+        grid.addWidget(self.enabled, 0, 0, 1, 3)
+        grid.addWidget(QLabel('命名規則'), 1, 0)
+        grid.addWidget(self.preset, 1, 1, 1, 2)
+        grid.addWidget(QLabel('樣板'), 2, 0)
+        grid.addWidget(self.template, 2, 1, 1, 2)
+        grid.addWidget(QLabel('存到'), 3, 0)
+        grid.addWidget(self.folder, 3, 1)
+        grid.addWidget(browse, 3, 2)
+        grid.addWidget(QLabel('檔名範例'), 4, 0)
+        grid.addWidget(self.preview, 4, 1, 1, 2)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(cancel)
+        buttons.addWidget(save)
+        layout = QVBoxLayout(self)
+        layout.addLayout(grid)
+        note = QLabel('豆名取自「烘焙屬性」的標題。這裡改的是 Artisan 自己的自動存檔設定（設定 → 自動存檔）。')
+        note.setWordWrap(True)
+        note.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
+        layout.addWidget(note)
+        layout.addStretch(1)
+        layout.addLayout(buttons)
+        self._update_preview()
+
+    def _preset_changed(self) -> None:
+        template = self.preset.currentData()
+        if template:
+            self.template.setText(template)
+
+    def _browse(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, '自動存檔的資料夾', self.folder.text())
+        if folder:
+            self.folder.setText(folder)
+
+    def _update_preview(self) -> None:
+        try:
+            self.preview.setText(self.aw.generateFilename(self.template.text(), previewmode=2))
+        except Exception as e: # pylint: disable=broad-except
+            _log.debug(e)
+            self.preview.setText('')
+
+    def _save(self) -> None:
+        if self.enabled.isChecked() and not os.path.isdir(self.folder.text()):
+            QMessageBox.warning(self, '自動存檔命名', '請先選一個存在的資料夾。')
+            return
+        qmc = self.aw.qmc
+        qmc.autosaveprefix = self.template.text()
+        qmc.autosavepath = self.folder.text()
+        qmc.autosaveflag = 1 if self.enabled.isChecked() else 0
+        self.accept()
+
+
+class FileManagerDialog(QDialog):
+
+    RECORD_COLUMNS: Final[tuple[str, ...]] = ('日期', '豆名', '批次', '入豆重量', '烘焙時間', '產區', '備註')
+    BACKGROUND_COLUMNS: Final[tuple[str, ...]] = ('名稱', '產區', '公斤數', '烘焙時間', '日期', '常用')
+
+    def __init__(self, aw:'ApplicationWindow') -> None:
+        super().__init__(aw)
+        self.aw = aw
+        data_dir = getDataDirectory() or os.path.expanduser('~')
+        self.index = FileIndex(os.path.join(data_dir, INDEX_FILENAME))
+        self.entries:list[Entry] = []
+        self.kind:str = BACKGROUND
+        self.mode:str = 'list' if self.index.data.get('mode') == 'list' else 'pos'
+        self.pos_origin:str|None = None      # POS drill down
+        self.pos_kg:str|None = None
+        self.list_origins:set[str] = set()   # list quick buttons
+        self.list_kgs:set[str] = set()
+        self.sort_column:int|None = None     # None: the order set by hand
+        self.sort_descending:bool = False
+        self.selected:list[str] = []
+        self._shown:list[Entry] = []
+        self._tiles:dict[str, QPushButton] = {}
+
+        self.setWindowTitle('檔案管理')
+        self.setStyleSheet(STYLE)
+        self.resize(1320, 820)
+        self._build()
+        self._default_folders()
+        self.rescan()
+
+    # ---------------------------------------------------------------- construction
+
+    def _seg(self, text:str, checked:bool, first:bool, last:bool) -> QPushButton:
+        b = QPushButton(text)
+        b.setObjectName('seg')
+        b.setCheckable(True)
+        b.setChecked(checked)
+        radius = ('border-top-left-radius: 8px; border-bottom-left-radius: 8px;' if first else '') + \
+            ('border-top-right-radius: 8px; border-bottom-right-radius: 8px;' if last else '')
+        b.setStyleSheet(f'QPushButton#seg {{ {radius} }}')
+        return b
+
+    def _build(self) -> None:
+        # header: logo, tabs, mode switch
+        header = QWidget()
+        header.setObjectName('header')
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(24, 14, 24, 14)
+        hl.setSpacing(16)
+        hl.addWidget(logo_label('logo-wordmark-navy.png', 30))
+        title = QLabel('檔案管理')
+        title.setStyleSheet(f'font-size: 22px; font-weight: 600; color: {NAVY};')
+        hl.addWidget(title)
+        hl.addSpacing(16)
+        self.tab_bg = self._seg('背景曲線', True, True, False)
+        self.tab_rec = self._seg('烘焙紀錄', False, False, True)
+        self.tab_bg.clicked.connect(lambda _=False: self.set_kind(BACKGROUND))
+        self.tab_rec.clicked.connect(lambda _=False: self.set_kind(RECORD))
+        tabs = QHBoxLayout()
+        tabs.setSpacing(0)
+        tabs.addWidget(self.tab_bg)
+        tabs.addWidget(self.tab_rec)
+        hl.addLayout(tabs)
+        hl.addStretch(1)
+        hl.addWidget(QLabel('選取方式'))
+        self.mode_pos = self._seg('大按鈕', self.mode == 'pos', True, False)
+        self.mode_list = self._seg('清單', self.mode == 'list', False, True)
+        self.mode_pos.clicked.connect(lambda _=False: self.set_mode('pos'))
+        self.mode_list.clicked.connect(lambda _=False: self.set_mode('list'))
+        modes = QHBoxLayout()
+        modes.setSpacing(0)
+        modes.addWidget(self.mode_pos)
+        modes.addWidget(self.mode_list)
+        hl.addLayout(modes)
+
+        # search row
+        self.search = QLineEdit()
+        self.search.setPlaceholderText('搜尋檔名、豆名、批次、備註')
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(lambda _t='': self.refresh())
+        self.date_on = QCheckBox('日期')
+        self.date_from = QDateEdit(QDate.currentDate().addMonths(-1))
+        self.date_to = QDateEdit(QDate.currentDate())
+        for d in (self.date_from, self.date_to):
+            d.setCalendarPopup(True)
+            d.setDisplayFormat('yyyy-MM-dd')
+            d.setEnabled(False)
+            d.dateChanged.connect(lambda _d=None: self.refresh())
+        self.date_on.toggled.connect(self._date_toggled)
+        self.fav_only = QPushButton(FAVOURITES)
+        self.fav_only.setObjectName('chip')
+        self.fav_only.setCheckable(True)
+        self.fav_only.toggled.connect(lambda _c=False: self.refresh())
+        suggest = QPushButton('依檔名建議產區')
+        suggest.clicked.connect(self.suggest_origins)
+        origins = QPushButton('管理產區')
+        origins.clicked.connect(self.manage_origins)
+        autosave = QPushButton('自動存檔命名')
+        autosave.clicked.connect(self.autosave_naming)
+        folders = QPushButton('資料夾')
+        folders.clicked.connect(self.manage_folders)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.search, 1)
+        row.addWidget(self.date_on)
+        row.addWidget(self.date_from)
+        row.addWidget(QLabel('到'))
+        row.addWidget(self.date_to)
+        row.addWidget(self.fav_only)
+        row.addSpacing(12)
+        for b in (suggest, origins, autosave, folders):
+            row.addWidget(b)
+
+        # POS page: bread crumbs and a grid of large buttons
+        self.crumbs = QHBoxLayout()
+        self.crumbs.setSpacing(2)
+        self.tile_host = QWidget()
+        self.tile_grid = QGridLayout(self.tile_host)
+        self.tile_grid.setSpacing(12)
+        self.tile_grid.setContentsMargins(0, 0, 8, 0)
+        self.tile_grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.tile_host)
+        self.tile_host.setStyleSheet('background: transparent;')
+        self.pos_earlier = QPushButton('◀ 往前排')
+        self.pos_later = QPushButton('往後排 ▶')
+        self.pos_earlier.clicked.connect(lambda _=False: self.move_selected(-1))
+        self.pos_later.clicked.connect(lambda _=False: self.move_selected(1))
+        self.pos_hint = QLabel('')
+        self.pos_hint.setStyleSheet(f'color: {INK_MUTED}; font-size: 12px;')
+        pos_foot = QHBoxLayout()
+        pos_foot.addWidget(self.pos_hint, 1)
+        pos_foot.addWidget(self.pos_earlier)
+        pos_foot.addWidget(self.pos_later)
+        pos_page = QWidget()
+        pl = QVBoxLayout(pos_page)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.addLayout(self.crumbs)
+        pl.addWidget(scroll, 1)
+        pl.addLayout(pos_foot)
+
+        # list page: quick buttons and a table
+        self.origin_chips = QHBoxLayout()
+        self.origin_chips.setSpacing(6)
+        self.kg_chips = QHBoxLayout()
+        self.kg_chips.setSpacing(6)
+        self.table = QTableWidget(0, 1)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        vh = self.table.verticalHeader()
+        if vh is not None:
+            vh.setVisible(False)
+            vh.setDefaultSectionSize(36)
+        hh = self.table.horizontalHeader()
+        if hh is not None:
+            hh.setSectionsClickable(True)
+            hh.sectionClicked.connect(self._header_clicked)
+            hh.setStretchLastSection(True)
+        self.table.itemSelectionChanged.connect(self._table_selection)
+        self.table.cellDoubleClicked.connect(lambda _r=0, _c=0: self.apply_selected())
+        self.list_up = QPushButton('上移')
+        self.list_down = QPushButton('下移')
+        self.list_manual = QPushButton('回到自訂順序')
+        self.list_up.clicked.connect(lambda _=False: self.move_selected(-1))
+        self.list_down.clicked.connect(lambda _=False: self.move_selected(1))
+        self.list_manual.clicked.connect(self._manual_order)
+        self.list_hint = QLabel('')
+        self.list_hint.setStyleSheet(f'color: {INK_MUTED}; font-size: 12px;')
+        list_foot = QHBoxLayout()
+        list_foot.addWidget(self.list_hint, 1)
+        list_foot.addWidget(self.list_manual)
+        list_foot.addWidget(self.list_up)
+        list_foot.addWidget(self.list_down)
+        list_page = QWidget()
+        ll = QVBoxLayout(list_page)
+        ll.setContentsMargins(0, 0, 0, 0)
+        ll.addLayout(self.origin_chips)
+        ll.addLayout(self.kg_chips)
+        ll.addWidget(self.table, 1)
+        ll.addLayout(list_foot)
+
+        self.stack = QStackedWidget()
+        self.stack.addWidget(pos_page)
+        self.stack.addWidget(list_page)
+        self.stack.setCurrentIndex(0 if self.mode == 'pos' else 1)
+
+        # preview card
+        card = QWidget()
+        card.setObjectName('card')
+        card.setFixedWidth(400)
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(16, 16, 16, 16)
+        cl.setSpacing(10)
+        self.p_name = QLabel('')
+        self.p_name.setWordWrap(True)
+        self.p_name.setStyleSheet(f'font-size: 20px; font-weight: 600; color: {NAVY};')
+        self.p_sub = QLabel('')
+        self.p_sub.setWordWrap(True)
+        self.p_sub.setStyleSheet(f'color: {INK_MUTED}; font-size: 13px;')
+        self.curve = CurvePreview()
+        self.p_data = QGridLayout()
+        self.p_data.setHorizontalSpacing(8)
+        self.p_data.setVerticalSpacing(6)
+        self._data_labels:dict[str, QLabel] = {}
+        for k, key in enumerate(('入豆溫', '一爆時間', '下豆溫', '發展時間', '烘焙時間', '入豆重量')):
+            caption = QLabel(key)
+            caption.setStyleSheet(f'color: {INK_MUTED}; font-size: 12px;')
+            value = QLabel('--')
+            value.setStyleSheet(f'font-family: {MONO_FONT}; font-size: 18px; font-weight: 600; color: {NAVY};')
+            self.p_data.addWidget(caption, (k // 2) * 2, k % 2)
+            self.p_data.addWidget(value, (k // 2) * 2 + 1, k % 2)
+            self._data_labels[key] = value
+        self.b_apply = QPushButton('設為背景')
+        self.b_apply.setObjectName('primary')
+        self.b_apply.clicked.connect(self.apply_selected)
+        self.b_other = QPushButton('開啟檔案')
+        self.b_other.clicked.connect(self.secondary_action)
+        self.b_fav = QPushButton('☆ 設為常用')
+        self.b_fav.clicked.connect(self.toggle_favourite)
+        self.b_origin = QPushButton('標產區')
+        self.b_origin.clicked.connect(self.tag_origin)
+        self.b_kg = QPushButton('設公斤數')
+        self.b_kg.clicked.connect(self.tag_kg)
+        self.b_rename = QPushButton('改名')
+        self.b_rename.clicked.connect(self.rename_selected)
+        self.b_move = QPushButton('移到資料夾')
+        self.b_move.clicked.connect(self.move_to_folder)
+        self.b_kind = QPushButton('')
+        self.b_kind.clicked.connect(self.switch_kind)
+        self.b_delete = QPushButton('刪除')
+        self.b_delete.setObjectName('danger')
+        self.b_delete.clicked.connect(self.delete_selected)
+        actions = QGridLayout()
+        actions.setSpacing(8)
+        actions.addWidget(self.b_other, 0, 0)
+        actions.addWidget(self.b_fav, 0, 1)
+        actions.addWidget(self.b_origin, 1, 0)
+        actions.addWidget(self.b_kg, 1, 1)
+        actions.addWidget(self.b_rename, 2, 0)
+        actions.addWidget(self.b_move, 2, 1)
+        actions.addWidget(self.b_kind, 3, 0)
+        actions.addWidget(self.b_delete, 3, 1)
+        cl.addWidget(self.p_name)
+        cl.addWidget(self.p_sub)
+        cl.addWidget(self.curve)
+        cl.addLayout(self.p_data)
+        cl.addStretch(1)
+        cl.addWidget(self.b_apply)
+        cl.addLayout(actions)
+
+        self.status = QLabel('')
+        self.status.setStyleSheet(f'color: {INK_MUTED}; font-size: 12px;')
+        close = QPushButton('關閉')
+        close.clicked.connect(self.close)
+        foot = QHBoxLayout()
+        foot.addWidget(self.status, 1)
+        foot.addWidget(close)
+
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        body.addWidget(self.stack, 1)
+        body.addWidget(card)
+        inner = QVBoxLayout()
+        inner.setContentsMargins(24, 16, 24, 16)
+        inner.setSpacing(12)
+        inner.addLayout(row)
+        inner.addLayout(body, 1)
+        inner.addLayout(foot)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(header)
+        layout.addLayout(inner, 1)
+
+    # ---------------------------------------------------------------- data
+
+    def _default_folders(self) -> None:
+        """First use: start with the folders Artisan already works with."""
+        if self.index.data['folders']:
+            return
+        qmc = self.aw.qmc
+        candidates = [str(qmc.autosavepath), os.path.dirname(str(qmc.backgroundpath)) if qmc.backgroundpath else '']
+        try:
+            candidates.append(self.aw.getDefaultPath())
+        except Exception: # pylint: disable=broad-except
+            pass
+        for folder in candidates:
+            if folder and os.path.isdir(folder):
+                self.index.add_folder(folder)
+        self.index.save()
+
+    def rescan(self) -> None:
+        """Reads the registered folders; key data of new or changed files is read from the profiles and cached."""
+        paths = self.index.scan()
+        entries:list[Entry] = []
+        todo = [p for p in paths if self.index.cached_meta(p) is None]
+        for n, path in enumerate(todo):
+            if n % 5 == 0:
+                self.status.setText(f'讀取檔案資料 {n + 1} / {len(todo)}')
+                QApplication.processEvents()
+            try:
+                profile = deserialize(path)
+                self.index.store_meta(path, extract_meta(profile) if isinstance(profile, dict) else {})
+            except Exception as e: # pylint: disable=broad-except
+                _log.debug('%s: %s', path, e)
+                self.index.store_meta(path, {})
+        for path in paths:
+            meta = self.index.cached_meta(path) or {}
+            entries.append(Entry(path, self.index.kind(path), self.index.origin(path), self.index.kg(path, meta),
+                self.index.favourite(path), meta))
+        self.entries = entries
+        if todo:
+            self.index.save()
+        self.refresh()
+
+    def _entry(self, path:str) -> Entry|None:
+        for e in self.entries:
+            if e.path == path:
+                return e
+        return None
+
+    def _base_filtered(self) -> list[Entry]:
+        """Entries of the current tab matching search, date range and the favourites switch, in display order."""
+        words = [w for w in self.search.text().lower().split() if w]
+        result = [e for e in self.entries if e.kind == self.kind and e.matches(words)]
+        if self.fav_only.isChecked():
+            result = [e for e in result if e.favourite]
+        if self.date_on.isChecked():
+            start = datetime.datetime.combine(self.date_from.date().toPyDate(), datetime.time.min).timestamp()
+            end = datetime.datetime.combine(self.date_to.date().toPyDate(), datetime.time.max).timestamp()
+            result = [e for e in result if start <= e.epoch <= end]
+        # default order: backgrounds by name, records newest first; then the order set by hand
+        result.sort(key=(lambda e: e.name.lower()) if self.kind == BACKGROUND else (lambda e: -e.epoch))
+        by_path = {e.path: e for e in result}
+        return [by_path[p] for p in self.index.ordered(self.kind, [e.path for e in result])]
+
+    def origin_buttons(self, entries:list[Entry]) -> list[str]:
+        """Origins in the order of the origin list; origins found on files only follow, 未分類 is last."""
+        present = {e.origin for e in entries}
+        ordered = [o for o in self.index.origins() if o in present]
+        ordered += sorted(o for o in present if o not in ordered and o != UNTAGGED)
+        if UNTAGGED in present:
+            ordered.append(UNTAGGED)
+        return ordered
+
+    @staticmethod
+    def kg_buttons(entries:list[Entry]) -> list[str]:
+        groups = {e.kg_group for e in entries}
+        return sorted(groups - {NO_KG}, key=kg_sort_key) + ([NO_KG] if NO_KG in groups else [])
+
+    # ---------------------------------------------------------------- display
+
+    def set_kind(self, kind:str) -> None:
+        self.kind = kind
+        self.tab_bg.setChecked(kind == BACKGROUND)
+        self.tab_rec.setChecked(kind == RECORD)
+        self.pos_origin = self.pos_kg = None
+        self.list_origins.clear()
+        self.list_kgs.clear()
+        self.sort_column = None
+        self.selected = []
+        self.refresh()
+
+    def set_mode(self, mode:str) -> None:
+        self.mode = mode
+        self.mode_pos.setChecked(mode == 'pos')
+        self.mode_list.setChecked(mode == 'list')
+        self.stack.setCurrentIndex(0 if mode == 'pos' else 1)
+        self.index.data['mode'] = mode
+        self.index.save()
+        self.refresh()
+
+    def _date_toggled(self, on:bool) -> None:
+        self.date_from.setEnabled(on)
+        self.date_to.setEnabled(on)
+        self.refresh()
+
+    def refresh(self) -> None:
+        base = self._base_filtered()
+        if self.mode == 'pos':
+            self._refresh_pos(base)
+        else:
+            self._refresh_list(base)
+        self.selected = [p for p in self.selected if any(e.path == p for e in self._shown)]
+        self._refresh_preview()
+        total = sum(1 for e in self.entries if e.kind == self.kind)
+        folders = len(self.index.folders())
+        self.status.setText(f'顯示 {len(self._shown)} 個，共 {total} 個{"背景曲線" if self.kind == BACKGROUND else "烘焙紀錄"}　｜　{folders} 個資料夾'
+            + ('' if folders else '　請先按「資料夾」加入存放 .alog 的資料夾'))
+
+    @staticmethod
+    def _clear(layout:Any) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget() if item is not None else None
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+
+    def _crumb(self, text:str, enabled:bool, target:tuple[str|None, str|None]) -> None:
+        b = QPushButton(text)
+        b.setObjectName('crumb')
+        b.setEnabled(enabled)
+        b.clicked.connect(lambda _=False, t=target: self._go(t[0], t[1]))
+        self.crumbs.addWidget(b)
+
+    def _go(self, origin:str|None, kg:str|None) -> None:
+        self.pos_origin, self.pos_kg = origin, kg
+        self.selected = []
+        self.refresh()
+
+    def _tile(self, text:str, sub:str, width:int = 200, height:int = 110) -> QPushButton:
+        b = QPushButton(f'{text}\n{sub}' if sub else text)
+        b.setObjectName('tile')
+        b.setFixedSize(width, height)
+        return b
+
+    def _refresh_pos(self, base:list[Entry]) -> None:
+        self._clear(self.crumbs)
+        self._clear(self.tile_grid)
+        self._tiles = {}
+        searching = bool(self.search.text().strip()) or self.fav_only.isChecked() or self.date_on.isChecked()
+        level_files = False
+        if searching:
+            # a search shows its hits directly, whatever the level
+            self._crumb('搜尋結果', False, (None, None))
+            self._shown = base
+            level_files = True
+        elif self.pos_origin is None:
+            self._crumb('選產區', False, (None, None))
+            self._shown = []
+            tiles:list[tuple[str, str, tuple[str|None, str|None]]] = []
+            favourites = [e for e in base if e.favourite]
+            if favourites:
+                tiles.append((FAVOURITES, f'{len(favourites)} 個', (FAVOURITES, None)))
+            for origin in self.origin_buttons(base):
+                tiles.append((origin, f'{sum(1 for e in base if e.origin == origin)} 個', (origin, None)))
+            for k, (text, sub, target) in enumerate(tiles):
+                tile = self._tile(text, sub)
+                tile.clicked.connect(lambda _=False, t=target: self._go(t[0], t[1]))
+                self.tile_grid.addWidget(tile, k // 4, k % 4)
+        elif self.pos_origin == FAVOURITES:
+            self._crumb('選產區', True, (None, None))
+            self.crumbs.addWidget(QLabel('›'))
+            self._crumb(FAVOURITES, False, (FAVOURITES, None))
+            self._shown = [e for e in base if e.favourite]
+            level_files = True
+        elif self.pos_kg is None:
+            in_origin = [e for e in base if e.origin == self.pos_origin]
+            groups = self.kg_buttons(in_origin)
+            if len(groups) == 1:
+                self.pos_kg = groups[0]   # only one weight: go straight to the files
+                self._refresh_pos(base)
+                return
+            self._crumb('選產區', True, (None, None))
+            self.crumbs.addWidget(QLabel('›'))
+            self._crumb(self.pos_origin, False, (self.pos_origin, None))
+            self._shown = []
+            for k, group in enumerate(groups):
+                tile = self._tile(group, f'{sum(1 for e in in_origin if e.kg_group == group)} 個', 160, 110)
+                tile.clicked.connect(lambda _=False, g=group: self._go(self.pos_origin, g))
+                self.tile_grid.addWidget(tile, k // 5, k % 5)
+        else:
+            self._crumb('選產區', True, (None, None))
+            self.crumbs.addWidget(QLabel('›'))
+            self._crumb(self.pos_origin, True, (self.pos_origin, None))
+            self.crumbs.addWidget(QLabel('›'))
+            self._crumb(self.pos_kg, False, (self.pos_origin, self.pos_kg))
+            self._shown = [e for e in base if e.origin == self.pos_origin and e.kg_group == self.pos_kg]
+            level_files = True
+        self.crumbs.addStretch(1)
+        if level_files:
+            for k, e in enumerate(self._shown):
+                sub = ' ・ '.join(x for x in ((e.kg_group if e.kg is not None else ''), e.date_text[:10] if self.kind == RECORD else
+                    format_seconds(e.meta.get('drop_time'))) if x and x != '--:--')
+                tile = self._tile(('★ ' if e.favourite else '') + e.name, sub, 250, 96)
+                tile.setCheckable(True)
+                tile.setChecked(e.path in self.selected)
+                tile.setStyleSheet('font-size: 16px;')
+                tile.clicked.connect(lambda _=False, p=e.path: self._select([p]))
+                self.tile_grid.addWidget(tile, k // 3, k % 3)
+                self._tiles[e.path] = tile
+            if not self._shown:
+                self.tile_grid.addWidget(QLabel('沒有符合的檔案'), 0, 0)
+        self.pos_hint.setText('點檔案看預覽，再按右邊的按鈕。選一個檔案後可用「往前排／往後排」調整順序。' if level_files else '點一下往下一層。')
+        self._update_move_buttons()
+
+    def _refresh_list(self, base:list[Entry]) -> None:
+        # quick buttons
+        self._clear(self.origin_chips)
+        self._clear(self.kg_chips)
+        self.origin_chips.addWidget(QLabel('產區'))
+        for origin in self.origin_buttons(base):
+            chip = QPushButton(origin)
+            chip.setObjectName('chip')
+            chip.setCheckable(True)
+            chip.setChecked(origin in self.list_origins)
+            chip.toggled.connect(lambda on, o=origin: self._chip(self.list_origins, o, on))
+            self.origin_chips.addWidget(chip)
+        self.origin_chips.addStretch(1)
+        in_origin = [e for e in base if not self.list_origins or e.origin in self.list_origins]
+        self.kg_chips.addWidget(QLabel('公斤'))
+        for group in self.kg_buttons(in_origin):
+            chip = QPushButton(group)
+            chip.setObjectName('chip')
+            chip.setCheckable(True)
+            chip.setChecked(group in self.list_kgs)
+            chip.toggled.connect(lambda on, g=group: self._chip(self.list_kgs, g, on))
+            self.kg_chips.addWidget(chip)
+        self.kg_chips.addStretch(1)
+        shown = [e for e in in_origin if not self.list_kgs or e.kg_group in self.list_kgs]
+        columns = self.BACKGROUND_COLUMNS if self.kind == BACKGROUND else self.RECORD_COLUMNS
+        rows = [(e, self._row(e)) for e in shown]
+        if self.sort_column is not None and self.sort_column < len(columns):
+            rows.sort(key=lambda r: r[1][self.sort_column or 0][1], reverse=self.sort_descending)
+        self._shown = [e for e, _ in rows]
+        self.table.blockSignals(True)
+        self.table.clear()
+        self.table.setColumnCount(len(columns))
+        marks = ['' if c != self.sort_column else (' ▼' if self.sort_descending else ' ▲') for c in range(len(columns))]
+        self.table.setHorizontalHeaderLabels([name + marks[c] for c, name in enumerate(columns)])
+        self.table.setRowCount(len(rows))
+        for r, (e, cells) in enumerate(rows):
+            for c, (text, _key) in enumerate(cells):
+                item = QTableWidgetItem(text)
+                item.setData(Qt.ItemDataRole.UserRole, e.path)
+                if c == 0:
+                    item.setToolTip(e.path)
+                self.table.setItem(r, c, item)
+            if e.path in self.selected:
+                for c in range(len(columns)):
+                    cell = self.table.item(r, c)
+                    if cell is not None:
+                        cell.setSelected(True)
+        hh = self.table.horizontalHeader()
+        if hh is not None:
+            hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            hh.setStretchLastSection(True)
+        self.table.blockSignals(False)
+        self.list_hint.setText('點欄位標題可排序。可按住 Ctrl 或 Shift 一次選多個檔案再標產區。' if self.sort_column is not None
+            else '目前是自訂順序：選一個檔案後按上移／下移。點欄位標題可改用欄位排序。')
+        self._update_move_buttons()
+
+    def _row(self, e:Entry) -> list[tuple[str, Any]]:
+        """Cells of a table row as (text, sort key)."""
+        duration = e.meta.get('drop_time')
+        kg_text = '' if e.kg is None else f'{e.kg:g} kg'
+        if self.kind == BACKGROUND:
+            return [(e.name, e.name.lower()), (e.origin, e.origin), (e.kg_group, kg_sort_key(e.kg_group)),
+                (format_seconds(duration), duration or 0), (e.date_text[:10], e.epoch), ('★' if e.favourite else '', not e.favourite)]
+        title = str(e.meta.get('title') or e.name)
+        batch = str(e.meta.get('batch', ''))
+        return [(e.date_text, e.epoch), (title, title.lower()), (batch, batch), (kg_text, e.kg or 0),
+            (format_seconds(duration), duration or 0), (e.origin, e.origin), (str(e.meta.get('notes', '')), str(e.meta.get('notes', '')))]
+
+    def _chip(self, group:set[str], value:str, on:bool) -> None:
+        if on:
+            group.add(value)
+        else:
+            group.discard(value)
+        self.refresh()
+
+    def _header_clicked(self, column:int) -> None:
+        if self.sort_column == column:
+            self.sort_descending = not self.sort_descending
+        else:
+            self.sort_column, self.sort_descending = column, False
+        self.refresh()
+
+    def _manual_order(self) -> None:
+        self.sort_column = None
+        self.refresh()
+
+    def _table_selection(self) -> None:
+        paths:list[str] = []
+        for item in self.table.selectedItems():
+            path = item.data(Qt.ItemDataRole.UserRole)
+            if isinstance(path, str) and path not in paths:
+                paths.append(path)
+        self.selected = paths
+        self._refresh_preview()
+        self._update_move_buttons()
+
+    def _select(self, paths:list[str]) -> None:
+        self.selected = paths
+        for path, tile in self._tiles.items():
+            tile.setChecked(path in paths)
+        self._refresh_preview()
+        self._update_move_buttons()
+
+    def _update_move_buttons(self) -> None:
+        one = len(self.selected) == 1 and any(e.path == self.selected[0] for e in self._shown)
+        manual = self.mode == 'pos' or self.sort_column is None
+        for b in (self.pos_earlier, self.pos_later, self.list_up, self.list_down):
+            b.setEnabled(one and manual)
+        self.list_manual.setVisible(self.sort_column is not None)
+
+    def _refresh_preview(self) -> None:
+        entries = [e for e in (self._entry(p) for p in self.selected) if e is not None]
+        one = entries[0] if len(entries) == 1 else None
+        is_bg = self.kind == BACKGROUND
+        self.b_apply.setText('設為背景')
+        self.b_other.setText('開啟檔案')
+        self.b_kind.setText('移到「烘焙紀錄」' if is_bg else '移到「背景曲線」')
+        for b in (self.b_apply, self.b_other, self.b_rename):
+            b.setEnabled(one is not None)
+        for b in (self.b_fav, self.b_origin, self.b_kg, self.b_move, self.b_kind, self.b_delete):
+            b.setEnabled(bool(entries))
+        self.b_fav.setText('★ 取消常用' if entries and all(e.favourite for e in entries) else '☆ 設為常用')
+        if one is None:
+            self.p_name.setText(f'已選 {len(entries)} 個檔案' if entries else '尚未選取')
+            self.p_sub.setText('可一次標產區、設公斤數、設為常用、移動或刪除。' if entries else '')
+            self.curve.set_points({'t': [], 'bt': [], 'et': []})
+            for label in self._data_labels.values():
+                label.setText('--')
+            return
+        meta = one.meta
+        unit = '°' + str(meta.get('unit', 'C'))
+        self.p_name.setText(('★ ' if one.favourite else '') + one.name)
+        sub = [one.origin, one.kg_group, one.date_text]
+        if meta.get('batch'):
+            sub.insert(0, str(meta['batch']))
+        if meta.get('beans'):
+            sub.append(str(meta['beans']))
+        self.p_sub.setText('　'.join(s for s in sub if s))
+        def temp(v:Any) -> str:
+            return '--' if v is None else f'{float(v):.1f}{unit}'
+        self._data_labels['入豆溫'].setText(temp(meta.get('charge_bt')))
+        self._data_labels['一爆時間'].setText(format_seconds(meta.get('fcs')))
+        self._data_labels['下豆溫'].setText(temp(meta.get('drop_bt')))
+        self._data_labels['發展時間'].setText(format_seconds(meta.get('dev')))
+        self._data_labels['烘焙時間'].setText(format_seconds(meta.get('drop_time')))
+        self._data_labels['入豆重量'].setText('--' if one.kg is None else f'{one.kg:g} kg')
+        try:
+            profile = deserialize(one.path)
+            self.curve.set_points(curve_points(profile) if isinstance(profile, dict) else {'t': [], 'bt': [], 'et': []})
+        except Exception as e: # pylint: disable=broad-except
+            _log.debug(e)
+            self.curve.set_points({'t': [], 'bt': [], 'et': []})
+
+    # ---------------------------------------------------------------- actions
+
+    def _selected_entries(self) -> list[Entry]:
+        return [e for e in (self._entry(p) for p in self.selected) if e is not None]
+
+    def _changed(self, keep:list[str]|None = None) -> None:
+        self.index.save()
+        if keep is not None:
+            self.selected = keep
+        for e in self.entries:
+            e.kind = self.index.kind(e.path)
+            e.origin = self.index.origin(e.path)
+            e.kg = self.index.kg(e.path, e.meta)
+            e.favourite = self.index.favourite(e.path)
+        self.refresh()
+
+    def apply_selected(self) -> None:
+        """Sets the selected file as background through Artisan's own loader."""
+        entries = self._selected_entries()
+        if len(entries) != 1:
+            return
+        path = entries[0].path
+        if self.aw.qmc.flagstart and QMessageBox.question(self, '設為背景', '正在記錄烘焙中，確定要換背景曲線？') \
+                != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.aw.loadbackgroundRedraw(path, False, True)
+            self.aw.sendmessage(f'背景曲線：{entries[0].name}')
+            self.accept()
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+            QMessageBox.warning(self, '設為背景', f'無法載入：{e}')
+
+    def secondary_action(self) -> None:
+        """Opens the selected file as the current profile (Artisan asks to save unsaved data itself)."""
+        entries = self._selected_entries()
+        if len(entries) != 1:
+            return
+        if self.aw.qmc.flagon:
+            QMessageBox.information(self, '開啟檔案', '監看或記錄中不能開啟檔案，請先停止。')
+            return
+        try:
+            self.aw.loadFile(entries[0].path)
+            self.accept()
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+            QMessageBox.warning(self, '開啟檔案', f'無法開啟：{e}')
+
+    def toggle_favourite(self) -> None:
+        entries = self._selected_entries()
+        value = not all(e.favourite for e in entries)
+        for e in entries:
+            self.index.set_favourite(e.path, value)
+        self._changed()
+
+    def tag_origin(self) -> None:
+        entries = self._selected_entries()
+        if not entries:
+            return
+        choices = self.index.origins() + [UNTAGGED]
+        current = entries[0].origin if entries[0].origin in choices else (suggest_origin(entries[0].name) or UNTAGGED)
+        if current not in choices:
+            choices.insert(0, current)
+        origin, ok = QInputDialog.getItem(self, '標產區', f'{len(entries)} 個檔案的產區（可直接打新的產區）', choices, choices.index(current), True)
+        if ok:
+            for e in entries:
+                self.index.set_origin(e.path, origin.strip() or None)
+            self._changed()
+
+    def tag_kg(self) -> None:
+        entries = self._selected_entries()
+        if not entries:
+            return
+        kg, ok = QInputDialog.getDouble(self, '設公斤數', f'{len(entries)} 個檔案的公斤數（填 0 = 改回自動判斷）', entries[0].kg or 0, 0, 100, 1)
+        if ok:
+            for e in entries:
+                self.index.set_kg(e.path, kg if kg > 0 else None)
+            self._changed()
+
+    def switch_kind(self) -> None:
+        target = RECORD if self.kind == BACKGROUND else BACKGROUND
+        for e in self._selected_entries():
+            self.index.set_kind(e.path, target)
+        self._changed([])
+
+    def move_selected(self, delta:int) -> None:
+        if len(self.selected) != 1:
+            return
+        self.index.move(self.kind, [e.path for e in self._shown], self.selected[0], delta)
+        self.index.save()
+        self.refresh()
+
+    def _follow_background(self, old:str, new:str) -> None:
+        """A renamed or moved file that is the loaded background keeps being the background."""
+        if self.aw.qmc.backgroundpath and norm(str(self.aw.qmc.backgroundpath)) == norm(old):
+            self.aw.qmc.backgroundpath = new
+
+    def rename_selected(self) -> None:
+        entries = self._selected_entries()
+        if len(entries) != 1:
+            return
+        e = entries[0]
+        name, ok = QInputDialog.getText(self, '改名', '新的檔名', text=e.name)
+        if not ok or not name.strip() or name.strip() == e.name:
+            return
+        try:
+            new = self.index.rename(e.path, name)
+        except Exception as ex: # pylint: disable=broad-except
+            QMessageBox.warning(self, '改名', str(ex))
+            return
+        self._follow_background(e.path, new)
+        e.path = new
+        self._changed([new])
+
+    def move_to_folder(self) -> None:
+        entries = self._selected_entries()
+        if not entries:
+            return
+        folder = QFileDialog.getExistingDirectory(self, '移到資料夾', os.path.dirname(entries[0].path))
+        if not folder:
+            return
+        errors:list[str] = []
+        moved:list[str] = []
+        for e in entries:
+            try:
+                new = self.index.move_file(e.path, folder)
+                self._follow_background(e.path, new)
+                e.path = new
+                moved.append(new)
+            except Exception as ex: # pylint: disable=broad-except
+                errors.append(str(ex))
+        inside = any(norm(folder) == norm(f) or norm(folder).startswith(norm(f) + os.sep) for f in self.index.folders())
+        if not inside:
+            self.index.add_folder(folder)
+        if errors:
+            QMessageBox.warning(self, '移到資料夾', '\n'.join(errors))
+        self.index.save()
+        self.selected = moved
+        self.rescan()
+
+    def delete_selected(self) -> None:
+        entries = self._selected_entries()
+        if not entries:
+            return
+        names = '\n'.join(e.name for e in entries[:8]) + ('\n…' if len(entries) > 8 else '')
+        box = QMessageBox(QMessageBox.Icon.Warning, '刪除檔案', f'把這 {len(entries)} 個檔案丟到資源回收筒？\n\n{names}',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, self)
+        box.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        if box.exec() != QMessageBox.StandardButton.Yes:
+            return
+        failed:list[str] = []
+        for e in entries:
+            if QFile.moveToTrash(e.path):
+                self.index.forget(e.path)
+            else:
+                failed.append(e.name)
+        if failed:
+            QMessageBox.warning(self, '刪除檔案', '這些檔案無法丟到資源回收筒，沒有刪除：\n' + '\n'.join(failed))
+        self.index.save()
+        self.selected = []
+        self.rescan()
+
+    def suggest_origins(self) -> None:
+        """Proposes an origin for untagged files from keywords in file name, title and beans."""
+        proposals = [(e, o) for e in self.entries if e.origin == UNTAGGED
+            for o in [suggest_origin(e.name, str(e.meta.get('title', '')), str(e.meta.get('beans', '')))] if o]
+        if not proposals:
+            QMessageBox.information(self, '依檔名建議產區', '未分類的檔案裡找不到看得出產區的關鍵字。')
+            return
+        lines = [f'{e.name}　→　{o}' for e, o in proposals[:14]] + (['…'] if len(proposals) > 14 else [])
+        if QMessageBox.question(self, '依檔名建議產區', f'要替 {len(proposals)} 個未分類的檔案標上產區嗎？\n\n' + '\n'.join(lines)) \
+                == QMessageBox.StandardButton.Yes:
+            for e, o in proposals:
+                self.index.set_origin(e.path, o)
+            self._changed()
+
+    def manage_origins(self) -> None:
+        OriginsDialog(self, self.index).exec()
+        self._changed()
+
+    def autosave_naming(self) -> None:
+        AutosaveDialog(self, self.aw).exec()
+
+    def manage_folders(self) -> None:
+        current = self.index.folders()
+        text = '目前掃描的資料夾（含子資料夾）：\n\n' + ('\n'.join(current) if current else '（還沒有）')
+        box = QMessageBox(QMessageBox.Icon.NoIcon, '資料夾', text, QMessageBox.StandardButton.Close, self)
+        add = box.addButton('加入資料夾', QMessageBox.ButtonRole.ActionRole)
+        remove = box.addButton('移除一個', QMessageBox.ButtonRole.ActionRole)
+        rescan = box.addButton('重新掃描', QMessageBox.ButtonRole.ActionRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is add:
+            folder = QFileDialog.getExistingDirectory(self, '加入資料夾')
+            if folder:
+                self.index.add_folder(folder)
+        elif clicked is remove and current:
+            folder, ok = QInputDialog.getItem(self, '移除資料夾', '不再掃描這個資料夾（檔案不會刪除）', current, 0, False)
+            if ok:
+                self.index.remove_folder(folder)
+        elif clicked is not rescan:
+            return
+        self.index.save()
+        self.rescan()
+
+
+def open_file_manager(aw:'ApplicationWindow') -> None:
+    try:
+        FileManagerDialog(aw).exec()
+    except Exception as e: # pylint: disable=broad-except
+        _log.exception(e)
+        QMessageBox.warning(aw, '檔案管理', f'檔案管理視窗無法開啟：{e}')
