@@ -322,14 +322,14 @@ class RoastDirector:
 
 # the cards are styled by the designed sheet (QFrame[pot=...]); these are the sizes of what is inside
 CARD_STYLE: Final[str] = (
-    'QFrame[pot="now"] QLabel#name { font-size: 22px; }'
-    'QFrame[pot="next"] QLabel#name, QFrame[pot="later"] QLabel#name { font-size: 18px; }'
+    'QFrame[pot="now"] QLabel#name { font-size: 18px; }'
+    'QFrame[pot="next"] QLabel#name, QFrame[pot="later"] QLabel#name { font-size: 16px; }'
     'QFrame[pot][picked="yes"] { border: 2px solid #4FC3E9; }'
-    'QFrame[pot] QLabel#tag { font-size: 14px; font-weight: 700; }'
+    'QFrame[pot] QLabel#tag { font-size: 13px; font-weight: 700; }'
     'QFrame[pot] QLabel#info { font-size: 15px; font-weight: 500; }'
     'QFrame[pot] QLabel#sub { font-size: 13px; color: #A3192A; font-weight: 500; }'
-    'QFrame[pot] QLabel#count { font-family: "IBM Plex Mono", "Consolas", "Noto Sans TC", "Microsoft JhengHei"; font-size: 20px; font-weight: 700; color: #14658A; }'
-    'QPushButton#mini { min-width: 20px; max-width: 30px; min-height: 30px; max-height: 30px; padding: 0; font-size: 18px; }'
+    'QFrame[pot] QLabel#count { font-family: "IBM Plex Mono", "Consolas", "Noto Sans TC", "Microsoft JhengHei"; font-size: 16px; font-weight: 700; color: #14658A; }'
+    'QPushButton#mini { min-width: 20px; min-height: 28px; max-height: 28px; padding: 0; font-size: 15px; }'
     # a thin scroll bar: when the list gets long the cards keep (nearly) their width
     'QScrollBar:vertical { width: 8px; background: transparent; margin: 0; }'
     'QScrollBar::handle:vertical { background: #98A1AE; border-radius: 4px; min-height: 30px; }'
@@ -343,6 +343,7 @@ class Card(QFrame):
         super().__init__()
         self.panel = panel
         self.path = path
+        self.card_id = item_id or 'now'
         self.setObjectName('card')
         self.setProperty('pot', role if role in {'now', 'next'} else 'later')
         self.setProperty('picked', 'yes' if picked else 'no')
@@ -350,41 +351,23 @@ class Card(QFrame):
         box = QVBoxLayout(self)
         box.setContentsMargins(8, 6, 8, 8)
         box.setSpacing(3)
-        head = QHBoxLayout()
-        head.setSpacing(3)
         if tag:
             label = QLabel(tag)
             label.setObjectName('tag')
             box.addWidget(label)
-        if item_id is not None:
-            # the same bean several times in a row is one card with the number of roasts; − and ＋ change that number
-            ids = ids or [item_id]
-            for text, tip, action in (('↑', '往前排', lambda _=False, i=item_id: panel.move(i, -1)),
-                    ('↓', '往後排', lambda _=False, i=item_id: panel.move(i, 1)),
-                    ('−', '少一鍋', lambda _=False, i=ids[-1]: panel.remove(i)),
-                    ('＋', '多一鍋', lambda _=False, i=ids[-1]: panel.one_more(i)),
-                    ('×', '這款全部從排程拿掉', lambda _=False, i=item_id: panel.remove_all(i))):
-                b = QPushButton(text)
-                b.setObjectName('mini')
-                if text == '×':
-                    b.setProperty('kind', 'danger')
-                    head.addStretch(1)
-                b.setToolTip(tip)
-                b.setAccessibleName(tip)
-                b.clicked.connect(action)
-                head.addWidget(b)
         # the name is what counts here; the parameters are in the right hand panel (tap the card to see them)
         name = QLabel(bean_title(path).replace('_', ' '))   # spaces let a long name wrap
         name.setObjectName('name')
         name.setWordWrap(True)
-        name.setToolTip('點一下看這一鍋的資料')
+        name.setToolTip('點一下看這一鍋的資料；順序和鍋數用下面的按鍵調整')
         if item_id is not None:
-            count = QLabel(f'{len(ids or [item_id])} 鍋')
-            count.setObjectName('count')
             line = QHBoxLayout()
             line.setSpacing(6)
             line.addWidget(name, 1)
-            line.addWidget(count, 0, Qt.AlignmentFlag.AlignBottom)
+            if len(ids or [item_id]) > 1 or picked:   # one roast needs no number
+                count = QLabel(f'{len(ids or [item_id])} 鍋')
+                count.setObjectName('count')
+                line.addWidget(count, 0, Qt.AlignmentFlag.AlignBottom)
             box.addLayout(line)
         else:
             box.addWidget(name)
@@ -400,11 +383,10 @@ class Card(QFrame):
             info.setObjectName('info')
             info.setMinimumHeight(len(lines) * 22)   # never squeezed when the list gets long (15px text, one line each)
             box.addWidget(info)
-        if item_id is not None:
-            box.addLayout(head)
+
 
     def mousePressEvent(self, event:Any) -> None:
-        self.panel.pick(self.path)
+        self.panel.pick(self.path, self.card_id)
         super().mousePressEvent(event)
 
 
@@ -417,6 +399,7 @@ class SchedulePanel(QDockWidget):
         self.d = director
         self.plan = director.plan
         self.picked:str = ''        # path of the card whose parameters are shown
+        self.picked_card:str = ''   # which card that is: the id of its first roast, 'now' for the roast in progress
         self._signature:object = None
         self.setObjectName('fugoSchedulePanel')
         self.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
@@ -464,6 +447,25 @@ class SchedulePanel(QDockWidget):
         layout.addWidget(title)
         layout.addWidget(self.count)
         layout.addWidget(scroll, 1)
+        # the keys for the tapped card are down here with the others: the cards themselves only show the name
+        tools = QHBoxLayout()
+        tools.setSpacing(4)
+        self.tools:list[QPushButton] = []
+        for text, tip, action in (('↑', '點選的這款往前排', lambda _=False: self._tool('up')),
+                ('↓', '點選的這款往後排', lambda _=False: self._tool('down')),
+                ('−', '點選的這款少一鍋', lambda _=False: self._tool('less')),
+                ('＋', '點選的這款多一鍋', lambda _=False: self._tool('more')),
+                ('×', '點選的這款全部從排程拿掉', lambda _=False: self._tool('remove'))):
+            b = QPushButton(text)
+            b.setObjectName('mini')
+            if text == '×':
+                b.setProperty('kind', 'danger')
+            b.setToolTip(tip)
+            b.setAccessibleName(tip)
+            b.clicked.connect(action)
+            tools.addWidget(b, 1)
+            self.tools.append(b)
+        layout.addLayout(tools)
         layout.addLayout(row)
         layout.addWidget(self.prepare)
         # no minimum set by hand: one smaller than what the content needs makes the panel overlap the chart
@@ -489,8 +491,37 @@ class SchedulePanel(QDockWidget):
             format_time(p['dev_time']) if p['dev_time'] is not None else '') if x)
         return fc + ('　結束 ' + end if end else '')
 
-    def pick(self, path:str) -> None:
-        self.picked = '' if self.picked == path else path
+    def pick(self, path:str, card:str = '') -> None:
+        same = self.picked == path and (not card or card == self.picked_card)
+        self.picked = '' if same else path
+        self.picked_card = '' if same else card
+        self._signature = None
+        self.refresh()
+
+    def picked_group(self) -> dict[str, Any]|None:
+        """The group of queued roasts the tapped card stands for (None: nothing tapped, or the roast in progress)."""
+        return next((g for g in self.plan.groups() if self.picked_card in g['ids']), None)
+
+    def _tool(self, what:str) -> None:
+        group = self.picked_group()
+        if group is None:
+            return
+        first, last = str(group['ids'][0]), str(group['ids'][-1])
+        if what == 'up':
+            self.plan.move_group(first, -1)
+        elif what == 'down':
+            self.plan.move_group(first, 1)
+        elif what == 'more':
+            self.plan.duplicate(last)
+        elif what == 'less':
+            self.plan.remove(last)
+            if len(group['ids']) > 1 and self.picked_card == last:
+                self.picked_card = first
+        elif what == 'remove':
+            self.plan.remove_group(first)
+        if self.picked_group() is None:   # the card is gone
+            self.picked = ''
+            self.picked_card = ''
         self._signature = None
         self.refresh()
 
@@ -537,7 +568,7 @@ class SchedulePanel(QDockWidget):
             for entry in queue + ([current] if current else []):
                 self.d.adopt_params(str(entry['path']))
             keys = {bean_key(str(i['path'])) for i in queue} | ({bean_key(str(current['path']))} if current else set())
-            signature = (tuple((i['id'], i['path']) for i in queue), None if current is None else current['id'], self.picked,
+            signature = (tuple((i['id'], i['path']) for i in queue), None if current is None else current['id'], self.picked, self.picked_card,
                 tuple(sorted((k, str(self.plan.data['beans'].get(k))) for k in keys)))
             if signature != self._signature:
                 self._signature = signature
@@ -549,15 +580,20 @@ class SchedulePanel(QDockWidget):
                         widget.setParent(None)
                         widget.deleteLater()
                 if current is not None:
-                    self.cards.addWidget(Card(self, str(current['path']), None, 'now', '現在這鍋', self.picked == current['path']))
+                    self.cards.addWidget(Card(self, str(current['path']), None, 'now', '現在這鍋',
+                        self.picked == current['path'] and self.picked_card in {'', 'now'}))
                 for k, group in enumerate(self.plan.groups()):
                     self.cards.addWidget(Card(self, str(group['path']), str(group['ids'][0]), 'next' if k == 0 else '',
-                        '下一鍋' if k == 0 else '', self.picked == group['path'], list(group['ids'])))
+                        '下一鍋' if k == 0 else '',
+                        self.picked == group['path'] and self.picked_card in {'', *group['ids']}, list(group['ids'])))
                 if current is None and not queue:
                     hint = QLabel('還沒有排程。\n按「＋ 加一鍋」從豆單選，\n選好後按「＋ 加入排程」。')
                     hint.setStyleSheet(f'color: {INK_MUTED}; font-size: 13px;')
                     self.cards.addWidget(hint)
                 self.cards.addStretch(1)
+            usable = self.picked_group() is not None
+            for b in self.tools:
+                b.setEnabled(usable)
             done = self.plan.done_today()
             self.count.setText(f'今天已完成 {done} 鍋　還有 {len(queue)} 鍋')
             self.prepare.setEnabled(bool(queue) and not self.d.preparing)
