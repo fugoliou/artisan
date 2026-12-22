@@ -35,8 +35,8 @@ from collections.abc import Sequence
 from typing import Any, Final, TYPE_CHECKING
 
 from PyQt6.QtCore import QTimer, Qt
-from PyQt6.QtGui import QColor
-from PyQt6.QtWidgets import (QAbstractItemView, QBoxLayout, QDockWidget, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+from PyQt6.QtGui import QColor, QPen
+from PyQt6.QtWidgets import (QAbstractItemView, QStyledItemDelegate, QBoxLayout, QDockWidget, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QFileDialog, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from artisanlib.fugo_beans import parse_name, split_version
@@ -749,6 +749,26 @@ def step_button(text:str, tip:str) -> QPushButton:
     return b
 
 
+class CurrentRowFrame(QStyledItemDelegate):
+    """Draws a frame around the row of the set point in force (its items carry True in the user role)."""
+
+    def paint(self, painter:Any, option:Any, index:Any) -> None:
+        super().paint(painter, option, index)
+        if painter is None or not index.data(Qt.ItemDataRole.UserRole):
+            return
+        r = option.rect
+        model = index.model()
+        painter.save()
+        painter.setPen(QPen(QColor(SUCCESS), 3))
+        painter.drawLine(r.left(), r.top() + 1, r.right(), r.top() + 1)
+        painter.drawLine(r.left(), r.bottom() - 1, r.right(), r.bottom() - 1)
+        if index.column() == 0:
+            painter.drawLine(r.left() + 1, r.top(), r.left() + 1, r.bottom())
+        if model is not None and index.column() == model.columnCount() - 1:
+            painter.drawLine(r.right() - 1, r.top(), r.right() - 1, r.bottom())
+        painter.restore()
+
+
 class SetpointList(QWidget):
     """Requirement 3: the set points of the background curve, listed in the right hand panel.
     One row per set point with time, temperature and the value of each replayed event type.
@@ -794,8 +814,10 @@ class SetpointList(QWidget):
             f'QHeaderView::section {{ background: #FFFFFF; border: none; border-bottom: 1px solid rgba(32,39,94,0.28); padding: 4px;'
             f' color: {INK_MUTED}; font-family: {HAN_FONT}; font-size: 12px; }}')
         self.table.cellClicked.connect(self._clicked)
+        self._frame = CurrentRowFrame(self.table)
+        self.table.setItemDelegate(self._frame)
 
-        self.legend = QLabel('灰＝已執行　藍底＝改過')
+        self.legend = QLabel('綠框＝現在　灰＝已執行　藍底＝改過')
         self.legend.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
         self.restore = QPushButton('全部還原')
         self.restore.clicked.connect(self._restore_all)
@@ -1026,6 +1048,12 @@ class SetpointList(QWidget):
             last:dict[int, int] = {}
             first_pending = -1
             selected_pos = self._selected_pos()
+            # the set point in force: the last one executed of the roast being recorded
+            current_pos = -1
+            if qmc.flagstart:
+                for pos, group in enumerate(self._groups):
+                    if all(self.c.executed(i) for i in group):
+                        current_pos = pos
             for pos, group in enumerate(self._groups):
                 row = self._table_row(pos)
                 done = all(self.c.executed(i) for i in group)
@@ -1045,18 +1073,21 @@ class SetpointList(QWidget):
                     item = self.table.item(row, col)
                     if item is None:
                         continue
-                    item.setText(text)
+                    is_current = pos == current_pos
+                    item.setText(('▶ ' + text) if is_current and col == 0 else text)
+                    item.setData(Qt.ItemDataRole.UserRole, is_current)
                     is_own = col < 2 or col - 2 >= len(self._types) or self._types[col - 2] in own
                     if is_selected:
                         item.setForeground(QColor('#FFFFFF' if is_own else '#8F96C4'))
                         item.setBackground(QColor(NAVY))
                     else:
-                        item.setForeground(QColor('#B3B8C7' if (done or not is_own) else INK))
-                        item.setBackground(QColor('#F4F6F7' if done else (CYAN_100 if changed else '#FFFFFF')))
+                        item.setForeground(QColor(INK if is_current else ('#B3B8C7' if (done or not is_own) else INK)))
+                        item.setBackground(QColor('#DDF3E4' if is_current else ('#F4F6F7' if done else (CYAN_100 if changed else '#FFFFFF'))))
             if first_pending != self._first_pending:
                 self._first_pending = first_pending
                 if first_pending >= 0 and selected_pos is None:
-                    item = self.table.item(self._table_row(max(0, first_pending - 2)), 0)
+                    # keep the set point in force in view, one finished row above it
+                    item = self.table.item(self._table_row(max(0, (current_pos if current_pos >= 0 else first_pending) - 1)), 0)
                     if item is not None:
                         self.table.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtTop)
         except Exception as e: # pylint: disable=broad-except
