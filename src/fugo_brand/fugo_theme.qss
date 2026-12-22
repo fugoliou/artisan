@@ -1,0 +1,85 @@
+/* FUGO 烘豆機控制軟體：紙白 x Navy 樣式
+   用法：app.setStyleSheet(open("fugo_theme.qss", encoding="utf-8").read())
+   images 資料夾要放在程式的工作目錄（或改成你的資源路徑）。
+   切角和四角框的小圖不要另外做 @2x 版本，Qt 會切錯位置（plate 例外）。
+   按鍵種類：btn.setProperty("kind", "primary" | "cyan" | "danger")，不設就是一般白色。
+   厚邊大小：btn.setProperty("edge", "m" | "l" | "xl")，不設是 4px。
+   執行中改 property 後要呼叫 w.style().unpolish(w); w.style().polish(w) 才會更新。 */
+QMenuBar { background: #F5F6F4; font-size: 14px; }
+QMenuBar::item { padding: 3px 12px; background: transparent; }
+QMenuBar::item:selected, QMenu::item:selected { background: #BFC5E4; }
+* { font-family: "Noto Sans TC", "Microsoft JhengHei"; color: #20275E; font-size: 16px; }
+QMainWindow, QWidget#root { background: #E8EBEA; }
+QPushButton { color: #20275E; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #FFFFFF,stop:0.5 #F4F5F3,stop:1 #DDE1E1); border-style: solid; border-color: #FFFFFF #B3BAC2 #98A1AE #B3BAC2; border-width: 1px 1px 4px 1px; border-radius: 7px; padding: 0 4px; font-weight: 600; }
+QPushButton[kind="primary"] { color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #6373B8,stop:0.5 #4857A0,stop:1 #394789); border-style: solid; border-color: #A3B1E4 #313E7C #1F2960 #313E7C; }
+QPushButton[kind="cyan"] { color: #0B1A45; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #A2E4F8,stop:0.5 #68C9EA,stop:1 #47B2D8); border-style: solid; border-color: #D6F5FE #3A9CC0 #1B7396 #3A9CC0; }
+QPushButton[kind="danger"] { color: #A3192A; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #FFF8F8,stop:0.5 #FBE6E8,stop:1 #F3D2D6); border-style: solid; border-color: #FFFFFF #DDA9B0 #C58089 #DDA9B0; }
+QPushButton:disabled, QPushButton[kind="primary"]:disabled, QPushButton[kind="cyan"]:disabled, QPushButton[kind="danger"]:disabled { color: #5C6780; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #E8EDF2,stop:0.5 #E1E7ED,stop:1 #D9E0E8); border-style: solid; border-color: #F2F5F8 #C5CEDA #B6C0CE #C5CEDA; }
+QPushButton[edge="m"] { border-bottom-width: 5px; }
+QPushButton[edge="l"] { border-bottom-width: 6px; }
+QPushButton[edge="xl"] { border-bottom-width: 8px; }
+/* 按下：往下沉 3px，厚邊收成 1px，漸層顛倒 */
+QPushButton:pressed, QPushButton:checked { margin-top: 3px; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #DDE1E1,stop:1 #F4F5F3); border-width: 1px; border-color: #98A1AE; }
+QPushButton[kind="primary"]:pressed, QPushButton[kind="primary"]:checked { margin-top: 3px; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #394789,stop:1 #4857A0); border-width: 1px; border-color: #1F2960; }
+QPushButton[kind="cyan"]:pressed, QPushButton[kind="cyan"]:checked { margin-top: 3px; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #47B2D8,stop:1 #68C9EA); border-width: 1px; border-color: #1B7396; }
+QPushButton[kind="danger"]:pressed, QPushButton[kind="danger"]:checked { margin-top: 3px; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #F3D2D6,stop:1 #FBE6E8); border-width: 1px; border-color: #C58089; }
+QPushButton[edge="m"]:pressed { border-bottom-width: 1px; }
+QPushButton[edge="l"]:pressed { border-bottom-width: 1px; }
+QPushButton[edge="xl"]:pressed { border-bottom-width: 1px; }
+/* 切換按鈕（背景曲線／烘焙紀錄、大按鈕／清單）用 setCheckable(True) */
+QPushButton[toggle="true"]:checked { color: #FFFFFF; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #394789,stop:1 #4857A0); border-color: #1F2960; }
+/* 只能看的數字、可輸入的數字：凹下去 */
+QLineEdit, QLabel[role="well"] { background: #FBFDFE; border: 1px solid #BFC6CC; border-top: 2px solid #98A1AE; border-radius: 5px; font-family: "IBM Plex Mono", "Consolas"; font-size: 26px; font-weight: 600; qproperty-alignment: AlignCenter; }
+QLabel[state="play"] { font-family: "Noto Sans TC", "Microsoft JhengHei"; font-size: 20px; font-weight: 700; color: #1C7A58; border-color: #1C7A58; }
+QLabel[state="manual"] { font-family: "Noto Sans TC", "Microsoft JhengHei"; font-size: 20px; font-weight: 700; color: #8A5A00; border-color: #8A5A00; }
+QLabel[state="timer"] { font-family: "Noto Sans TC", "Microsoft JhengHei"; font-size: 20px; font-weight: 700; color: #14658A; border-color: #14658A; }
+/* 面板和圖表外框：四角框是小圖 */
+QFrame#panel { border: 17px solid transparent; border-image: url(images/panel.png) 17 17 17 17 stretch stretch; }
+QFrame#chart { border-image: url(images/chart.png) 35 35 35 35 stretch stretch; border: 35px solid transparent; }
+QFrame#chart[drop="true"] { border-image: url(images/chart_drop.png) 35 35 35 35 stretch stretch; }
+QFrame#panelBody { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #FCFCFA,stop:1 #F3F5F3); border: 0; }
+QLabel#panelTitle { font-size: 17px; font-weight: 700; letter-spacing: 2px; }
+/* 品牌列 */
+QFrame#brand { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #36418A,stop:0.5 #2A336F,stop:1 #20275E); border-bottom: 2px solid #20275E; }
+QFrame#brand QLabel { color: #FFFFFF; font-size: 17px; }
+QFrame#brand QLabel#plate { border-image: url(images/plate.png); color: #20275E; font-size: 28px; font-weight: 700; letter-spacing: 4px; }
+/* 結束判斷，高度固定 100 */
+QFrame#strip { border-width: 0 17px 0 17px; border-style: solid; border-color: transparent; border-image: url(images/strip.png) 0 17 0 17 stretch stretch; }
+QFrame#strip[drop="true"] { border-image: url(images/strip_drop.png) 0 17 0 17 stretch stretch; }
+QFrame#strip QLabel { font-size: 16px; color: #3C4766; }
+QFrame#strip QLabel[role="num"] { font-family: "IBM Plex Mono", "Consolas"; font-size: 30px; font-weight: 600; color: #20275E; }
+QFrame#strip[drop="true"] QLabel { color: #FFFFFF; }
+QFrame#strip QLabel#status { font-size: 28px; font-weight: 700; color: #FFFFFF; border-width: 0 17px 0 31px; border-style: solid; border-color: transparent; border-image: url(images/status_count.png) 0 17 0 31 stretch stretch; }
+QFrame#strip QLabel#status[mode="idle"] { color: #3C4766; border-image: url(images/status_idle.png) 0 17 0 31 stretch stretch; }
+QFrame#strip QLabel#status[mode="wait"] { color: #20275E; border-image: url(images/status_wait.png) 0 17 0 31 stretch stretch; }
+QFrame#strip QLabel#status[mode="warn"] { color: #14183C; border-image: url(images/status_warn.png) 0 17 0 31 stretch stretch; }
+QFrame#strip QLabel#status[mode="drop"] { font-size: 56px; color: #FFFFFF; border-image: none; }
+/* 一格一格的進度條 */
+QProgressBar { border: 0; background: #D3DCE7; max-height: 9px; min-height: 9px; }
+QProgressBar::chunk { background: #20275E; width: 6px; margin-right: 2px; }
+QProgressBar[drop="true"]::chunk { background: #FFFFFF; }
+/* 今日排程的方塊 */
+QFrame[pot="now"] { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #3AA17C,stop:1 #247C5C); border: 1px solid #1F6E51; border-radius: 6px; }
+QFrame[pot="now"] QLabel { color: #FFFFFF; font-size: 24px; font-weight: 700; border: 0; background: transparent; }
+QFrame[pot="next"] { background: #FFFFFF; border: 2px solid #20275E; border-radius: 6px; }
+QFrame[pot="later"] { background: #FFFFFF; border: 1px solid #BFC6CC; border-radius: 6px; }
+QFrame[pot="next"] QLabel, QFrame[pot="later"] QLabel { font-size: 20px; font-weight: 700; border: 0; background: transparent; }
+QFrame[pot] QLabel[role="tag"] { font-size: 15px; }
+/* 設定點清單的列 */
+QFrame[row] { background: #FFFFFF; border: 0; border-bottom: 1px solid #DCE3EB; }
+QFrame[row] QLabel { font-family: "IBM Plex Mono", "Consolas"; font-size: 18px; font-weight: 600; background: transparent; border: 0; }
+QFrame[row="done"] { background: #EDEFEE; }
+QFrame[row="done"] QLabel { color: #5C6780; font-size: 16px; font-weight: 500; }
+QFrame[row="active"] { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #3AA17C,stop:1 #247C5C); }
+QFrame[row="active"] QLabel { color: #FFFFFF; font-size: 20px; font-weight: 700; }
+QFrame[row="changed"] { background: #DDE0F0; }
+QFrame[row="edit"] { background: #BFC5E4; }
+/* 檔案清單 */
+QTableView { background: #FFFFFF; alternate-background-color: #F6F7F6; border: 1px solid #BFC6CC; gridline-color: #DCE3EB; selection-background-color: #BFC5E4; selection-color: #20275E; font-size: 17px; }
+QHeaderView::section { background: #EDEFEE; color: #3C4766; font-size: 15px; font-weight: 700; border: 0; border-bottom: 1px solid #98A1AE; padding: 0 8px; min-height: 36px; }
+QCheckBox::indicator { width: 24px; height: 24px; }
+/* 斷線警報 */
+QWidget#alarm { background: #C4202E; }
+QWidget#alarm QLabel { color: #FFFFFF; font-size: 36px; font-weight: 700; }
+QWidget#alarm QLabel#alarmTitle { font-size: 120px; font-weight: 900; }
+QWidget#alarm QPushButton { font-size: 52px; font-weight: 900; color: #A3192A; }

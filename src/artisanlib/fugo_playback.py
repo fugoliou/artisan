@@ -45,6 +45,9 @@ from artisanlib.util import deserialize, serialize, decodeLocalStrict, encodeLoc
 if TYPE_CHECKING:
     from artisanlib.main import ApplicationWindow # pylint: disable=unused-import
 
+from artisanlib.fugo_style import (GREEN, GREEN_EDGE, ROW_CHANGED, ROW_DONE, ROW_DONE_TEXT, ROW_EDIT, corner_frame, panel_sheet,
+    set_props)
+
 _log: Final[logging.Logger] = logging.getLogger(__name__)
 
 REFRESH_MS: Final[int] = 300
@@ -769,7 +772,7 @@ class CurrentRowFrame(QStyledItemDelegate):
         model = index.model()
         painter.save()
         painter.setClipRect(r)   # nothing outside the cell: no traces are left when the frame moves on
-        painter.setPen(QPen(QColor(SUCCESS), 3))
+        painter.setPen(QPen(QColor(GREEN_EDGE), 2))
         painter.drawLine(r.left(), r.top() + 1, r.right(), r.top() + 1)
         painter.drawLine(r.left(), r.bottom() - 1, r.right(), r.bottom() - 1)
         if index.column() == 0:
@@ -798,9 +801,9 @@ class SetpointList(QWidget):
         self._cells:dict[Any, QSpinBox] = {}   # number fields of the selected row: 'trigger', 'hold' or an event type
 
         self.title = QLabel('設定點')
-        self.title.setStyleSheet(f'font-size: 15px; font-weight: 600; color: {NAVY};')
+        self.title.setObjectName('panelTitle')
         self.mode = QLabel('')
-        self.mode.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
+        self.mode.setStyleSheet('font-size: 13px; color: #3C4766;')
         head = QHBoxLayout()
         head.addWidget(self.title)
         head.addStretch(1)
@@ -817,30 +820,31 @@ class SetpointList(QWidget):
         vh = self.table.verticalHeader()
         if vh is not None:
             vh.setVisible(False)
-            vh.setDefaultSectionSize(34)
+            vh.setDefaultSectionSize(40)
         hh = self.table.horizontalHeader()
         if hh is not None:
             hh.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
             hh.setSectionsClickable(False)
-        self.table.setStyleSheet(f'QTableWidget {{ border: 1px solid rgba(32,39,94,0.14); border-radius: 8px; background: #FFFFFF;'
-            f' font-family: {MONO_FONT}; font-size: 16px; font-weight: 600; }}'
-            f'QHeaderView::section {{ background: #FFFFFF; border: none; border-bottom: 1px solid rgba(32,39,94,0.28); padding: 4px;'
-            f' color: {INK_MUTED}; font-family: {HAN_FONT}; font-size: 12px; }}')
+        self.table.setStyleSheet('QTableWidget { border: 1px solid #BFC6CC; border-radius: 0; background: #FFFFFF;'
+            f' font-family: {MONO_FONT}; font-size: 18px; font-weight: 600; }}'
+            'QHeaderView::section { background: #EDEFEE; border: none; border-bottom: 1px solid #98A1AE; padding: 2px; min-height: 26px;'
+            f' color: #3C4766; font-family: {HAN_FONT}; font-size: 14px; font-weight: 700; }}')
         self.table.cellClicked.connect(self._clicked)
         self._frame = CurrentRowFrame(self.table)
         self.table.setItemDelegate(self._frame)
 
-        self.legend = QLabel('綠框＝現在　灰＝已執行　藍底＝改過')
-        self.legend.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
+        self.legend = QLabel('綠＝現在　灰＝已執行　藍＝改過')
+        self.legend.setStyleSheet('font-size: 12px; color: #3C4766;')
         self.restore = QPushButton('全部還原')
         self.restore.clicked.connect(self._restore_all)
         foot = QHBoxLayout()
-        foot.addWidget(self.legend, 1)
+        self.legend.setVisible(False)   # the colours of the rows speak for themselves; kept as the tool tip of the list
+        self.table.setToolTip(self.legend.text())
         self.save_as = QPushButton('另存曲線')
         self.save_as.setToolTip('把現在的設定點（修改、刪除、定時）存成一個新的背景曲線檔')
         self.save_as.clicked.connect(lambda _=False: self._save_as())
-        foot.addWidget(self.save_as)
-        foot.addWidget(self.restore)
+        foot.addWidget(self.save_as, 1)
+        foot.addWidget(self.restore, 1)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -885,12 +889,9 @@ class SetpointList(QWidget):
         qmc = self.aw.qmc
         box = QWidget()
         box.setObjectName('fugoSetpointEditor')
-        box.setStyleSheet(f'QWidget#fugoSetpointEditor {{ background: #ECEEF6; border: 2px solid {NAVY}; border-top: none;'
-            ' border-bottom-left-radius: 8px; border-bottom-right-radius: 8px; }'
-            'QPushButton { min-width: 26px; max-width: 34px; min-height: 26px; max-height: 26px; padding: 0; font-size: 17px;'
-            f' font-weight: 600; color: {NAVY}; background: #FFFFFF; border: 1px solid rgba(32,39,94,0.28); border-radius: 6px; }}'
-            'QPushButton:pressed { background: #D3F0FA; }'
-            'QPushButton#remove { max-width: 60px; font-size: 13px; font-weight: 400; color: #A63A3A; }')
+        box.setStyleSheet('QWidget#fugoSetpointEditor { background: ' + ROW_EDIT + '; border: 0; border-bottom: 1px solid #98A1AE; }'
+            'QPushButton { min-width: 24px; max-width: 30px; min-height: 28px; max-height: 28px; padding: 0; font-size: 18px; }'
+            'QPushButton#remove { max-width: 54px; font-size: 14px; }')
         row = QHBoxLayout(box)
         row.setContentsMargins(2, 2, 2, 4)
         row.setSpacing(0)
@@ -913,6 +914,7 @@ class SetpointList(QWidget):
 
         remove = QPushButton('刪除')
         remove.setObjectName('remove')
+        remove.setProperty('kind', 'danger')
         remove.setToolTip('刪除這個設定點：它不再執行；按「全部還原」可以拿回來')
         remove.clicked.connect(lambda _=False: self._delete())
         by_temp = self.c.by_temperature()
@@ -957,9 +959,9 @@ class SetpointList(QWidget):
                 editor = self._editor(group)
                 self.table.setSpan(row, 0, 1, self.table.columnCount())
                 self.table.setCellWidget(row, 0, editor)
-                self.table.setRowHeight(row, 36)
+                self.table.setRowHeight(row, 42)
             else:
-                self.table.setRowHeight(row, 34)
+                self.table.setRowHeight(row, 40)
                 for col in range(self.table.columnCount()):
                     item = QTableWidgetItem('')
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -972,8 +974,9 @@ class SetpointList(QWidget):
 
     def _number_fields(self, row:int, group:list[int]) -> None:
         """The values of the selected row can be typed: tap a number, type, Enter."""
-        style = (f'QSpinBox {{ font-family: {MONO_FONT}; font-size: 16px; font-weight: 600; color: {NAVY}; background: #FFFFFF;'
-            ' border: 1px solid #4FC3E9; border-radius: 6px; padding: 0 2px; margin: 3px 4px; }')
+        style = (f'QSpinBox {{ font-family: {MONO_FONT}; font-size: 17px; font-weight: 600; color: {NAVY}; background: #FBFDFE;'
+            ' border: 1px solid #BFC6CC; border-top: 2px solid #98A1AE; border-radius: 5px; padding: 0; margin: 3px 2px;'
+            ' min-width: 0; min-height: 0; }')
 
         def field(key:Any, col:int, low:int, high:int, suffix:str, name:str, action:Any) -> None:
             spin = QSpinBox()
@@ -1147,15 +1150,15 @@ class SetpointList(QWidget):
                     if item is None:
                         continue
                     is_current = pos == current_pos
-                    item.setText(('▶' + text) if is_current and col == 0 else text)
+                    item.setText(text)   # the row in force is the green one
                     item.setData(Qt.ItemDataRole.UserRole, is_current)
                     is_own = col < 2 or col - 2 >= len(self._types) or self._types[col - 2] in own
                     if is_selected:
-                        item.setForeground(QColor('#FFFFFF' if is_own else '#8F96C4'))
-                        item.setBackground(QColor(NAVY))
+                        item.setForeground(QColor(NAVY))
+                        item.setBackground(QColor(ROW_EDIT))
                     else:
-                        item.setForeground(QColor(INK if is_current else ('#B3B8C7' if (done or not is_own) else INK)))
-                        item.setBackground(QColor('#DDF3E4' if is_current else ('#F4F6F7' if done else (CYAN_100 if changed else '#FFFFFF'))))
+                        item.setForeground(QColor('#FFFFFF' if is_current else (ROW_DONE_TEXT if (done or not is_own) else NAVY)))
+                        item.setBackground(QColor(GREEN if is_current else (ROW_DONE if done else (ROW_CHANGED if changed else '#FFFFFF'))))
             if first_pending != self._first_pending:
                 self._first_pending = first_pending
                 if first_pending >= 0 and selected_pos is None:
@@ -1218,35 +1221,41 @@ class PlaybackPanel(QDockWidget):
 
         body = QWidget()
         # the top of the panel is kept compact: the room goes to the list of set points below
-        body.setStyleSheet(PANEL_STYLE + f'QWidget#fugoPanelBody {{ background: {PAPER}; }}'
-            'QPushButton#primary { font-size: 16px; padding: 6px; }'
-            'QPushButton#step { font-size: 17px; min-width: 32px; max-width: 32px; min-height: 28px; }'
-            'QSpinBox { font-size: 18px; padding: 1px 4px; min-height: 24px; }')
+        # the look comes from the designed sheet (fugo_brand/fugo_theme.qss), applied to this panel only
+        body.setStyleSheet(panel_sheet() + 'QWidget#fugoPanelBody { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #FCFCFA,stop:1 #F3F5F3); }')
         body.setObjectName('fugoPanelBody')
+        self.setTitleBarWidget(QWidget())   # no title bar: the panel has its own title and cannot be dragged loose by accident
+        title = QLabel('回放控制')
+        title.setObjectName('panelTitle')
         self.status = QLabel('')
         self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status.setProperty('role', 'well')
+        self.status.setFixedHeight(36)
         self.toggle = QPushButton('')
-        self.toggle.setObjectName('primary')
+        self.toggle.setProperty('kind', 'cyan')
+        self.toggle.setProperty('edge', 'l')
+        self.toggle.setStyleSheet('font-size: 22px; min-height: 46px;')
         self.toggle.clicked.connect(self._toggle)
         self.hint = QLabel('')
         self.hint.setWordWrap(True)
-        self.hint.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
+        self.hint.setStyleSheet('font-size: 13px; color: #3C4766;')
         self.by_temp = QPushButton('改成依豆溫回放')
         self.by_temp.clicked.connect(self._replay_by_bt)
         self.names = QLabel('')
         self.names.setWordWrap(True)
-        self.names.setStyleSheet('font-size: 12px; color: #A63A3A;')
+        self.names.setStyleSheet('font-size: 13px; color: #A3192A;')
         self.align = QPushButton('對齊名稱，讓它回放')
         self.align.clicked.connect(self._align_names)
         self.sliders_box = QWidget()
         self.sliders_layout = QGridLayout(self.sliders_box)
         self.sliders_layout.setContentsMargins(0, 0, 0, 0)
-        self.sliders_layout.setHorizontalSpacing(6)
-        self.sliders_layout.setVerticalSpacing(4)
+        self.sliders_layout.setHorizontalSpacing(8)
+        self.sliders_layout.setVerticalSpacing(6)
 
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setContentsMargins(11, 8, 11, 8)
         layout.setSpacing(6)
+        layout.addWidget(title)
         layout.addWidget(self.status)
         layout.addWidget(self.toggle)
         layout.addWidget(self.hint)
@@ -1257,9 +1266,9 @@ class PlaybackPanel(QDockWidget):
         layout.addWidget(self.setpoints, 1)
         layout.addStretch(0) # takes the room while there are no set points to list
         self.body_layout = layout
-        body.setMinimumWidth(340)
-        body.setMaximumWidth(400)   # the room beyond goes to the chart
+        body.setFixedWidth(334)   # as designed; the room beyond goes to the chart
         self.setWidget(body)
+        self._corners = corner_frame(body)
 
         # a slider moved by hand is a manual takeover; these Qt signals only fire on user interaction,
         # not when playback moves a slider via aw.moveslider()
@@ -1297,7 +1306,7 @@ class PlaybackPanel(QDockWidget):
         self._spins = {}
         for row, (n, name, vmin, vmax) in enumerate(signature):
             label = QLabel(name)
-            label.setStyleSheet('font-size: 15px;')
+            label.setStyleSheet('font-size: 20px; font-weight: 700;')
             minus = step_button('−', f'{name}減 {VALUE_STEP}')
             plus = step_button('+', f'{name}加 {VALUE_STEP}')
             spin = QSpinBox()
@@ -1359,26 +1368,26 @@ class PlaybackPanel(QDockWidget):
             mode = f'回放依據：{self.c.replay_mode()}。'
             if not has_bg:
                 self.status.setText('無背景事件')
-                self.status.setStyleSheet(status_chip_style('#DCE2E5', INK))
+                set_props(self.status, state='idle')
                 self.toggle.setText('手動接手')
                 self.toggle.setEnabled(False)
                 self.hint.setText('載入含火力、風力事件的背景曲線後才能回放。')
             elif self.c.holding():
-                self.status.setText(f'定時中 {format_time(self.c.hold_left())}')
-                self.status.setStyleSheet(status_chip_style('#1B87B4', '#FFFFFF'))
+                self.status.setText(f'● 定時中 {format_time(self.c.hold_left())}')
+                set_props(self.status, state='timer')
                 self.toggle.setText('手動接手')
                 self.toggle.setEnabled(True)
                 self.hint.setText('這段時間固定用這組數值，不看溫度。時間一到就直接執行下一個設定點，不管溫度到了沒。')
             elif self.c.is_playing():
-                self.status.setText('回放中')
-                self.status.setStyleSheet(status_chip_style(SUCCESS, '#FFFFFF'))
+                self.status.setText('● 回放中')
+                set_props(self.status, state='play')
                 self.toggle.setText('手動接手')
                 self.toggle.setEnabled(True)
                 self.hint.setText(mode + '依背景曲線自動送出事件。' if self.c.playback_configured()
                     else '注意：「設定 → 事件 → 回放」裡沒有勾選任何要回放的事件類型。')
             else:
-                self.status.setText('手動中')
-                self.status.setStyleSheet(status_chip_style(WARNING, '#14183C'))
+                self.status.setText('● 手動中')
+                set_props(self.status, state='manual')
                 self.toggle.setText('接回曲線')
                 self.toggle.setEnabled(True)
                 self.hint.setText(mode + '回放已暫停，由你調整。接回時會立刻調回曲線當下的數值，再繼續回放。')

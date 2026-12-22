@@ -115,18 +115,19 @@ class DisconnectAlarmDialog(QDialog):
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.setStyleSheet(
-            f'QDialog {{ background: {DANGER}; }}'
+            'QDialog { background: #C4202E; }'   # as designed (fugo_brand/fugo_theme.qss, QWidget#alarm)
             f'QLabel {{ color: #FFFFFF; background: transparent; font-family: {HAN_FONT}; }}'
-            f'QPushButton {{ background: #FFFFFF; color: #7A2424; border: none; border-radius: 16px;'
-            f' font-family: {HAN_FONT}; font-size: 44px; font-weight: 700; padding: 24px 120px; }}'
-            'QPushButton:hover, QPushButton:focus { background: #F0F3F3; }')
+            'QPushButton { color: #A3192A; background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #FFFFFF,stop:0.5 #F4F5F3,stop:1 #DDE1E1);'
+            ' border-style: solid; border-color: #FFFFFF #B3BAC2 #98A1AE #B3BAC2; border-width: 1px 1px 8px 1px; border-radius: 10px;'
+            f' font-family: {HAN_FONT}; font-size: 52px; font-weight: 900; padding: 20px 120px; }}'
+            'QPushButton:pressed { margin-top: 5px; border-bottom-width: 3px; }')
 
         self.title = QLabel('與烘豆機連線中斷')
-        self.title.setStyleSheet('font-size: 96px; font-weight: 700;')
+        self.title.setStyleSheet('font-size: 110px; font-weight: 900;')
         self.seconds = QLabel('')
         self.seconds.setStyleSheet(f'font-size: 120px; font-weight: 500; font-family: {MONO_FONT};')
         self.status = QLabel('')
-        self.status.setStyleSheet('font-size: 36px; font-weight: 500;')
+        self.status.setStyleSheet('font-size: 36px; font-weight: 700;')
         self.info = QLabel('機器停在最後送出的火力、風力。\n請到機器前確認狀況，必要時直接在機器上操作。')
         self.info.setStyleSheet('font-size: 26px;')
         self.button = QPushButton('確認')

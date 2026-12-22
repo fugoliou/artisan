@@ -274,7 +274,10 @@ for tr in [
 
 # FUGO: the FUGO CAFFE logo files are loaded from the fugo_brand folder next to artisan.exe
 make_dir(TARGET + 'fugo_brand')
-for fugo_logo in ['logo-wordmark-white.png', 'logo-wordmark-navy.png', 'logo-wordmark-cyan.png']:
+# and so are the style sheet of the FUGO panels and its pictures
+for fugo_logo in ['logo-wordmark-white.png', 'logo-wordmark-navy.png', 'logo-wordmark-cyan.png', 'fugo_theme.qss', 'panel.png', 'chart.png',
+        'chart_drop.png', 'strip.png', 'strip_drop.png', 'plate.png', 'plate@2x.png', 'status_count.png', 'status_idle.png',
+        'status_wait.png', 'status_warn.png']:
     copy_file('fugo_brand\\' + fugo_logo, TARGET + 'fugo_brand')
 
 # YOCTO HACK BEGIN: manually copy over the dlls

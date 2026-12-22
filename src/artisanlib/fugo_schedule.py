@@ -27,7 +27,7 @@ import os
 from typing import Any, Final, TYPE_CHECKING
 
 from PyQt6.QtCore import QTimer, Qt
-from PyQt6.QtWidgets import (QBoxLayout, QCheckBox, QDockWidget, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
+from PyQt6.QtWidgets import (QProgressBar, QBoxLayout, QCheckBox, QDockWidget, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
     QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from artisanlib.util import decodeLocalStrict, deserialize, getDataDirectory
@@ -35,6 +35,7 @@ from artisanlib import fugo_files, fugo_playback
 from artisanlib.fugo_disconnect import AlarmSound
 from artisanlib.fugo_playback import (CYAN_100, HAN_FONT, INK_MUTED, MONO_FONT, NAVY, PANEL_STYLE, PAPER, SUCCESS, WARNING, format_time,
     status_chip_style, step_button)
+from artisanlib.fugo_style import WELL, corner_frame, panel_sheet, set_props, theme
 from artisanlib.fugo_roastplan import (FINISH, IDLE, PLAN_FILENAME, RUNNING, WAIT_TEMP, WAIT_TIME, RoastPlan, bean_key, bean_subtitle,
     bean_title, end_decision)
 
@@ -319,16 +320,14 @@ class RoastDirector:
         return '、'.join(sent)
 
 
+# the cards are styled by the designed sheet (QFrame[pot=...]); these are the sizes of what is inside
 CARD_STYLE: Final[str] = (
-    'QFrame#card { background: #FFFFFF; border: 1px solid #DCE2E5; border-radius: 10px; }'
-    f'QFrame#card[role="now"] {{ border: 2px solid {SUCCESS}; }}'
-    f'QFrame#card[role="next"] {{ border: 2px solid {NAVY}; }}'
-    f'QFrame#card[picked="yes"] {{ background: {CYAN_100}; }}'
-    f'QLabel#name {{ font-size: 14px; font-weight: 700; color: {NAVY}; }}'
-    f'QLabel#sub {{ font-size: 12px; color: {INK_MUTED}; }}'
-    'QLabel#chips { font-size: 12px; color: #1B6F93; }'
-    'QLabel#tag { font-size: 11px; font-weight: 700; }'
-    'QPushButton#mini { min-width: 24px; max-width: 24px; min-height: 22px; max-height: 22px; padding: 0; font-size: 13px; }')
+    'QFrame[pot="now"] QLabel#name { font-size: 22px; }'
+    'QFrame[pot="next"] QLabel#name, QFrame[pot="later"] QLabel#name { font-size: 18px; }'
+    'QFrame[pot][picked="yes"] { border: 2px solid #4FC3E9; }'
+    'QFrame[pot] QLabel#tag { font-size: 14px; font-weight: 700; }'
+    'QFrame[pot] QLabel#sub { font-size: 13px; color: #A3192A; font-weight: 500; }'
+    'QPushButton#mini { min-width: 40px; max-width: 46px; min-height: 30px; max-height: 30px; padding: 0; font-size: 18px; }')
 
 
 class Card(QFrame):
@@ -339,25 +338,26 @@ class Card(QFrame):
         self.panel = panel
         self.path = path
         self.setObjectName('card')
-        self.setProperty('role', role)
+        self.setProperty('pot', role if role in {'now', 'next'} else 'later')
         self.setProperty('picked', 'yes' if picked else 'no')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         box = QVBoxLayout(self)
-        box.setContentsMargins(8, 4, 6, 6)
-        box.setSpacing(0)
+        box.setContentsMargins(10, 6, 10, 8)
+        box.setSpacing(3)
         head = QHBoxLayout()
-        head.setSpacing(4)
+        head.setSpacing(5)
         if tag:
             label = QLabel(tag)
             label.setObjectName('tag')
-            label.setStyleSheet(f'color: {SUCCESS if role == "now" else NAVY};')
-            head.addWidget(label)
-        head.addStretch(1)
+            box.addWidget(label)
         if item_id is not None:
             for text, tip, action in (('↑', '往前排', lambda _=False, i=item_id: panel.move(i, -1)),
                     ('↓', '往後排', lambda _=False, i=item_id: panel.move(i, 1)), ('×', '從排程拿掉', lambda _=False, i=item_id: panel.remove(i))):
                 b = QPushButton(text)
                 b.setObjectName('mini')
+                if text == '×':
+                    b.setProperty('kind', 'danger')
+                    head.addStretch(1)
                 b.setToolTip(tip)
                 b.setAccessibleName(tip)
                 b.clicked.connect(action)
@@ -367,13 +367,13 @@ class Card(QFrame):
         name.setObjectName('name')
         name.setWordWrap(True)
         name.setToolTip(bean_subtitle(path) + '\n' + panel.summary(path))
-        box.addLayout(head)
         box.addWidget(name)
         if not os.path.isfile(path):
             missing = QLabel('找不到檔案')
             missing.setObjectName('sub')
-            missing.setStyleSheet('color: #A63A3A;')
             box.addWidget(missing)
+        if item_id is not None:
+            box.addLayout(head)
 
     def mousePressEvent(self, event:Any) -> None:
         self.panel.pick(self.path)
@@ -395,43 +395,53 @@ class SchedulePanel(QDockWidget):
         self.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
         body = QWidget()
         body.setObjectName('fugoScheduleBody')
-        body.setStyleSheet(PANEL_STYLE + CARD_STYLE + f'QWidget#fugoScheduleBody {{ background: {PAPER}; }}'
-            'QScrollArea { border: none; background: transparent; }')
+        body.setStyleSheet(panel_sheet() + CARD_STYLE
+            + 'QWidget#fugoScheduleBody { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #FCFCFA,stop:1 #F3F5F3); }')
+        self.setTitleBarWidget(QWidget())   # the panel has its own title
+        title = QLabel('今日排程')
+        title.setObjectName('panelTitle')
         self.count = QLabel('')
-        self.count.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
+        self.count.setStyleSheet('font-size: 14px; color: #3C4766;')
         self.cards_host = QWidget()
-        self.cards_host.setStyleSheet('background: transparent;')
+        self.cards_host.setObjectName('fugoCards')
+        self.cards_host.setStyleSheet('QWidget#fugoCards { background: transparent; }')
         self.cards = QVBoxLayout(self.cards_host)
-        self.cards.setContentsMargins(0, 0, 4, 0)
-        self.cards.setSpacing(5)
+        self.cards.setContentsMargins(0, 0, 0, 0)
+        self.cards.setSpacing(8)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(self.cards_host)
-        add = QPushButton('＋ 加一鍋')
+        add = QPushButton('＋加一鍋')
         add.setToolTip('開啟豆單，選好後按「＋ 加入排程」')
         add.clicked.connect(lambda _=False: fugo_files.open_file_manager(aw))
         again = QPushButton('再一鍋')
         again.setToolTip('點選的那一鍋再排一鍋；沒點選就是現在這鍋')
         again.clicked.connect(self._again)
         row = QHBoxLayout()
-        row.setSpacing(4)
+        row.setSpacing(6)
+        add.setStyleSheet('min-height: 40px; font-size: 15px;')
+        again.setStyleSheet('min-height: 40px; font-size: 15px;')
         row.addWidget(add)
         row.addWidget(again)
         self.prepare = QPushButton('準備下一鍋')
-        self.prepare.setObjectName('primary')
+        self.prepare.setProperty('kind', 'primary')
+        self.prepare.setProperty('edge', 'l')
+        self.prepare.setStyleSheet('min-height: 60px; font-size: 24px;')
         self.prepare.setToolTip('存檔 → 重置 → 載入下一鍋的曲線 → 開始監看與記錄 → 送出起始火力／風量／滾筒')
         self.prepare.clicked.connect(lambda _=False: self.d.prepare_next())
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(8, 6, 8, 8)
-        layout.setSpacing(6)
+        layout.setContentsMargins(11, 8, 11, 8)
+        layout.setSpacing(8)
+        layout.addWidget(title)
         layout.addWidget(self.count)
         layout.addWidget(scroll, 1)
         layout.addLayout(row)
         layout.addWidget(self.prepare)
         # no minimum set by hand: one smaller than what the content needs makes the panel overlap the chart
-        body.setMaximumWidth(max(240, body.minimumSizeHint().width()))
+        body.setFixedWidth(194)   # as designed
         self.setWidget(body)
+        self._corners = corner_frame(body)
 
     def summary(self, path:str, separator:str = '\n') -> str:
         p = self.plan.params(bean_key(path))
@@ -442,6 +452,14 @@ class SchedulePanel(QDockWidget):
             text += separator + ('結束 ' + '／'.join(x for x in (f"{float(p['end_temp']):g}°" if p['end_temp'] is not None else '',
                 format_time(p['dev_time']) if p['dev_time'] is not None else '') if x))
         return text
+
+    def brief(self, path:str) -> str:
+        """The two values looked at most, short enough for the closed head of the parameters."""
+        p = self.plan.params(bean_key(path))
+        fc = f"一爆 {float(p['fc_temp']):g}°" if p['fc_temp'] is not None else '一爆 尚無紀錄'
+        end = '／'.join(x for x in (f"{float(p['end_temp']):g}°" if p['end_temp'] is not None else '',
+            format_time(p['dev_time']) if p['dev_time'] is not None else '') if x)
+        return fc + ('　結束 ' + end if end else '')
 
     def pick(self, path:str) -> None:
         self.picked = '' if self.picked == path else path
@@ -527,15 +545,15 @@ class BeanParams(QWidget):
         self._loading:bool = False
         self._start_spins:dict[str, QSpinBox] = {}
         self.head = QPushButton('')
-        self.head.setStyleSheet('text-align: left; padding: 8px 10px; font-size: 13px;')
+        self.head.setStyleSheet('font-size: 14px; min-height: 44px; padding: 0 4px;')
         self.head.clicked.connect(self._toggle)
         self.form = QFrame()
         self.form.setObjectName('fugoBeanForm')
-        self.form.setStyleSheet('QFrame#fugoBeanForm { background: #FFFFFF; border: 1px solid #DCE2E5; border-radius: 10px; }'
-            f'QLabel#sec {{ color: #1B87B4; font-size: 12px; font-weight: 700; }}'
-            'QSpinBox, QDoubleSpinBox { font-size: 16px; min-height: 26px; min-width: 76px; font-family: ' + MONO_FONT + '; font-weight: 600;'
-            f' color: {NAVY}; background: #EBEFF1; border: 1px solid rgba(32,39,94,0.28); border-radius: 8px; padding: 2px; }}'
-            'QPushButton#step { min-width: 32px; max-width: 32px; min-height: 30px; font-size: 17px; }')
+        self.form.setStyleSheet('QFrame#fugoBeanForm { background: #FFFFFF; border: 1px solid #BFC6CC; border-radius: 6px; }'
+            'QLabel { font-size: 14px; }'
+            'QLabel#sec { color: #14658A; font-size: 13px; font-weight: 700; }'
+            'QSpinBox, QDoubleSpinBox { ' + WELL + ' font-size: 18px; min-height: 30px; min-width: 76px; }'
+            'QPushButton#step { min-width: 38px; max-width: 38px; min-height: 30px; font-size: 20px; }')
         self.grid = QGridLayout(self.form)
         self.grid.setContentsMargins(10, 8, 10, 8)
         self.grid.setHorizontalSpacing(5)
@@ -651,7 +669,8 @@ class BeanParams(QWidget):
                 return
             p = self.plan.params(self.key)
             arrow = '▾' if self.form.isVisible() else '▸'
-            self.head.setText(f'{arrow} {bean_title(path)} 的參數　{self.schedule.summary(path, '　')}')
+            self.head.setText(f'{arrow}　{bean_title(path)} 的參數\n{self.schedule.brief(path)}')
+            self.head.setToolTip(self.schedule.summary(path))
             if not self.form.isVisible():
                 return
             sliders = tuple((aw.qmc.etypesf(n), int(aw.eventslidermin[n]), int(aw.eventslidermax[n]))
@@ -684,38 +703,76 @@ class BeanParams(QWidget):
 
 
 class EndStrip(QFrame):
-    """Above the chart while roasting: first crack, time since, the targets and what the end-of-roast rule says."""
+    """Above the chart while roasting: first crack, time since, the targets and what the end-of-roast rule says.
+    Laid out as designed: three readings (two with a bar that fills towards the target) and the state at the right."""
+
+    MODES: Final[dict[str, str]] = {IDLE: 'idle', RUNNING: 'count', WAIT_TIME: 'wait', WAIT_TEMP: 'warn', FINISH: 'drop'}
 
     def __init__(self, aw:'ApplicationWindow', director:RoastDirector) -> None:
         super().__init__()
         self.aw = aw
         self.d = director
-        self.setObjectName('fugoEndStrip')
-        self.setStyleSheet(f'QFrame#fugoEndStrip {{ background: #FFFFFF; border: 2px solid {WARNING}; border-radius: 10px; }}'
-            f'QLabel {{ font-family: {HAN_FONT}; font-size: 12px; color: {INK_MUTED}; background: transparent; }}'
-            f'QLabel#value {{ font-family: {MONO_FONT}; font-size: 20px; font-weight: 600; color: {NAVY}; }}')
+        self.on_drop:Any = None   # called with True/False when the end of the roast is reached / over
+        self.setObjectName('strip')
+        self.setStyleSheet(theme() + 'QLabel { background: transparent; }'
+            'QFrame#strip QLabel#status { font-size: 24px; }'
+            'QFrame#strip QLabel#status[mode="drop"] { font-size: 56px; }')
+        self.setFixedHeight(100)
         row = QHBoxLayout(self)
-        row.setContentsMargins(14, 6, 10, 6)
-        row.setSpacing(26)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(24)
         self.values:list[QLabel] = []
         self.captions:list[QLabel] = []
-        for _ in range(3):
+        self.bars:list[QProgressBar|None] = []
+        self.note = QLabel('')
+        for i in range(3):
             box = QVBoxLayout()
-            box.setSpacing(0)
+            box.setSpacing(2)
             caption = QLabel('')
             value = QLabel('')
-            value.setObjectName('value')
+            value.setProperty('role', 'num')
+            box.addStretch(1)
             box.addWidget(caption)
             box.addWidget(value)
-            row.addLayout(box)
+            if i == 0:
+                box.addWidget(self.note)
+                self.bars.append(None)
+            else:
+                bar = QProgressBar()
+                bar.setRange(0, 100)
+                bar.setTextVisible(False)
+                box.addWidget(bar)
+                self.bars.append(bar)
+            box.addStretch(1)
+            row.addLayout(box, 1)
             self.captions.append(caption)
             self.values.append(value)
-        row.addStretch(1)
-        self.chip = QPushButton('')
-        self.chip.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.chip.clicked.connect(lambda _=False: self.d.silence())
-        row.addWidget(self.chip)
+        self.status = QLabel('')
+        self.status.setObjectName('status')
+        self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status.setFixedHeight(96)
+        row.addWidget(self.status)
+        self.quiet = QPushButton('關掉聲音')
+        self.quiet.setProperty('kind', 'danger')
+        self.quiet.setProperty('edge', 'm')
+        self.quiet.setFixedSize(104, 52)
+        self.quiet.setStyleSheet('font-size: 18px;')
+        self.quiet.clicked.connect(lambda _=False: self.d.silence())
+        row.addWidget(self.quiet)
         self.setVisible(False)
+
+    def _drop(self, on:bool) -> None:
+        if callable(self.on_drop):
+            self.on_drop(on)
+
+    @staticmethod
+    def _percent(value:float|None, target:Any, start:float = 0.0) -> int:
+        try:
+            if value is None or target is None or float(target) <= start:
+                return 0
+            return max(0, min(100, int(round(100 * (value - start) / (float(target) - start)))))
+        except Exception: # pylint: disable=broad-except
+            return 0
 
     def refresh(self) -> None:
         try:
@@ -723,33 +780,54 @@ class EndStrip(QFrame):
             key = d.current_key()
             if not d.roasting() or not key or self.aw.qmc.timeindex[6] > 0:
                 self.setVisible(False)
+                self._drop(False)
                 return
             p = d.plan.params(key)
             if p['fc_temp'] is None and p['end_temp'] is None and p['dev_time'] is None:
                 self.setVisible(False)
+                self._drop(False)
                 return
             self.setVisible(True)
             fc = d.first_crack()
             dev = d.development()
             bt = d.bt()
-            self.captions[0].setText('一爆' if fc is not None else ('一爆（到這個溫度自動標記）' if p['fc_auto'] else '一爆（預計）'))
-            self.values[0].setText(f'{fc[0]:.1f}° ・ {format_time(fc[1])}' if fc is not None else
+            drop = d.state == FINISH
+            self.captions[0].setText('一爆')
+            self.values[0].setText(f'{fc[0]:.1f}° {format_time(fc[1])}' if fc is not None else
                 ('--' if p['fc_temp'] is None else f"{float(p['fc_temp']):.1f}°"))
-            self.captions[1].setText('一爆後時間' + ('' if p['dev_time'] is None else f"　目標 {format_time(p['dev_time'])}"))
+            self.note.setText('已標記' if fc is not None else ('到這個溫度自動標記' if p['fc_auto'] else '預計，請手動按一爆'))
+            self.captions[1].setText('一爆後' + ('' if p['dev_time'] is None else f"　目標 {format_time(p['dev_time'])}"))
             self.values[1].setText('--:--' if dev is None else format_time(dev))
             self.captions[2].setText('豆溫' + ('' if p['end_temp'] is None else f"　目標 {float(p['end_temp']):.1f}°"))
             self.values[2].setText('--' if bt is None else f'{bt:.1f}°')
-            left = '' if d.left is None else f' 還要 {format_time(d.left)}'
-            text, background, colour = {
-                IDLE: ('等一爆', '#DCE2E5', '#33384A'),
-                RUNNING: ('一爆後' + left, SUCCESS, '#FFFFFF'),
-                WAIT_TIME: ('溫度到了，等時間' + left, WARNING, '#FFFFFF'),
-                WAIT_TEMP: ('時間到了，等溫度 最多' + left, WARNING, '#FFFFFF'),
-                FINISH: ('下豆！' + ('' if d.silenced else '（點這裡關掉聲音）'), DANGER, '#FFFFFF'),
+            bars = (self._percent(dev, p['dev_time']),
+                # the bean temperature bar runs from first crack to the target
+                self._percent(bt, p['end_temp'], fc[0] - 0.1 if fc is not None else 0.0))
+            for bar, value in zip(self.bars[1:], bars, strict=True):
+                if bar is not None:
+                    if bar.value() != value:
+                        bar.setValue(value)
+                    set_props(bar, drop=drop)
+            left = '' if d.left is None else f' {format_time(d.left)}'
+            text = {
+                IDLE: '等一爆',
+                RUNNING: '一爆後還要' + left,
+                WAIT_TIME: '溫度到了\n等時間' + left,
+                WAIT_TEMP: '時間到了\n等溫度 最多' + left,
+                FINISH: '下豆！',
             }[d.state]
-            self.chip.setText(text)
-            self.chip.setStyleSheet('QPushButton { ' + status_chip_style(background, colour, 17 if d.state == FINISH else 15) +
-                ' border: none; }')
+            self.status.setText(text)
+            self.status.setFixedWidth(220 if drop else 320)
+            set_props(self.status, mode=self.MODES[d.state])
+            if set_props(self, drop=drop):
+                # the labels inside take their colour from the state of the strip
+                for label in [*self.captions, *self.values, self.note]:
+                    style = label.style()
+                    if style is not None:
+                        style.unpolish(label)
+                        style.polish(label)
+            self.quiet.setVisible(drop and not d.silenced)
+            self._drop(drop)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
@@ -770,6 +848,10 @@ def install_schedule(aw:'ApplicationWindow', playback_panel:Any) -> SchedulePane
         chart_column = item.layout() if item is not None else None
         if isinstance(chart_column, QBoxLayout):
             chart_column.insertWidget(0, strip)   # above the chart
+        # the designed four-corner frame is laid over Artisan's chart; it turns red when it is time to drop
+        chart_frame = corner_frame(aw.qmc.fig.canvas, 'chart')
+        chart_frame.setStyleSheet(theme())
+        strip.on_drop = lambda on: set_props(chart_frame, drop=on)
 
         def add(path:str) -> None:
             plan.add(path)
@@ -804,7 +886,7 @@ def install_schedule(aw:'ApplicationWindow', playback_panel:Any) -> SchedulePane
         timer.setInterval(REFRESH_MS)
         timer.timeout.connect(tick)
         timer.start()
-        _keep.extend([plan, director, panel, params, strip, timer])
+        _keep.extend([plan, director, panel, params, strip, timer, chart_frame])
         tick()
         return panel
     except Exception as e: # pylint: disable=broad-except

@@ -59,40 +59,34 @@ HAN_FONT: Final[str] = '"Noto Sans TC", "Microsoft JhengHei", sans-serif'
 MONO_FONT: Final[str] = '"IBM Plex Mono", Consolas, monospace'
 FAVOURITES: Final[str] = '★ 常用'
 
+from artisanlib.fugo_style import key_rules  # pylint: disable=wrong-import-position
+
+# the look of the design (fugo_brand/fugo_theme.qss): paper white, navy, raised keys, sunken fields
 STYLE: Final[str] = (
-    f'QDialog {{ background: {PAPER}; }}'
-    f'QWidget {{ font-family: {HAN_FONT}; color: {INK}; font-size: 14px; }}'
-    f'QPushButton {{ background: #FFFFFF; color: {NAVY}; border: 1px solid rgba(32,39,94,0.28); border-radius: 8px; padding: 7px 12px; }}'
-    f'QPushButton:hover {{ border-color: {NAVY}; background: #ECEEF6; }}'
-    f'QPushButton:disabled {{ color: {INK_MUTED}; background: #DCE2E5; border-color: transparent; }}'
-    f'QPushButton#primary {{ background: {NAVY}; color: #FFFFFF; border: none; font-size: 17px; font-weight: 600; padding: 12px; }}'
-    f'QPushButton#primary:hover {{ background: {NAVY_HOVER}; }}'
-    f'QPushButton#primary:disabled {{ background: #DCE2E5; color: {INK_MUTED}; }}'
-    f'QPushButton#danger {{ color: {DANGER}; border-color: {DANGER}; }}'
-    f'QPushButton#danger:hover {{ background: {DANGER}; color: #FFFFFF; }}'
-    f'QPushButton#danger:disabled {{ color: {INK_MUTED}; border-color: transparent; }}'
-    # quick buttons are pills
-    f'QPushButton#chip {{ border-radius: 16px; padding: 6px 16px; }}'
-    f'QPushButton#chip:checked {{ background: {CYAN}; border-color: {CYAN}; color: #14183C; font-weight: 600; }}'
-    f'QPushButton#seg {{ border-radius: 0; padding: 8px 18px; }}'
-    f'QPushButton#seg:checked {{ background: {NAVY}; color: #FFFFFF; border-color: {NAVY}; }}'
-    f'QPushButton#crumb {{ border: none; background: transparent; color: {CYAN_700}; font-size: 16px; padding: 4px 6px; }}'
-    f'QPushButton#crumb:disabled {{ color: {NAVY}; font-weight: 600; background: transparent; }}'
-    # large POS style buttons
-    f'QPushButton#tile {{ background: #FFFFFF; border: 1px solid {LINE}; border-radius: 16px; font-size: 20px; font-weight: 600;'
-    ' padding: 10px; text-align: center; }'
-    f'QPushButton#tile:hover {{ border-color: {NAVY}; }}'
-    f'QPushButton#tile:checked {{ background: {CYAN_100}; border: 2px solid {CYAN}; }}'
-    f'QLineEdit, QDateEdit, QComboBox {{ background: {SUNKEN}; border: 1px solid rgba(32,39,94,0.28); border-radius: 8px; padding: 6px 8px; }}'
+    'QDialog, QWidget#fugoFilesRoot { background: #E8EBEA; }'
+    f'QWidget {{ font-family: {HAN_FONT}; color: {NAVY}; font-size: 15px; }}'
+    + key_rules('QPushButton') + 'QPushButton { padding: 5px 12px; min-height: 28px; }'
+    + key_rules('QPushButton#primary', 'primary', 6) + 'QPushButton#primary { font-size: 20px; padding: 8px; min-height: 40px; }'
+    + key_rules('QPushButton#danger', 'danger')
+    + key_rules('QPushButton#chip', 'plain', 4, 'cyan')
+    + key_rules('QPushButton#seg', 'plain', 4, 'primary') + 'QPushButton#seg { padding: 5px 18px; }'
+    + f'QPushButton#crumb {{ border: none; background: transparent; color: #14658A; font-size: 17px; font-weight: 600; padding: 4px 6px; margin: 0; }}'
+    f'QPushButton#crumb:disabled {{ color: {NAVY}; font-weight: 700; background: transparent; border: none; }}'
+    # large POS style keys
+    + key_rules('QPushButton#tile', 'plain', 6, 'cyan') + 'QPushButton#tile { font-size: 20px; font-weight: 700; padding: 8px; text-align: center; }'
+    'QLineEdit, QDateEdit, QComboBox { background: #FBFDFE; border: 1px solid #BFC6CC; border-top: 2px solid #98A1AE; border-radius: 5px;'
+    ' padding: 5px 8px; min-height: 24px; }'
     f'QLineEdit:focus, QDateEdit:focus {{ border-color: {CYAN}; }}'
-    f'QTableWidget {{ background: #FFFFFF; alternate-background-color: {SUNKEN}; border: 1px solid {LINE}; border-radius: 8px;'
-    f' selection-background-color: {CYAN_100}; selection-color: {INK}; }}'
-    f'QHeaderView::section {{ background: #FFFFFF; border: none; border-bottom: 1px solid rgba(32,39,94,0.28); padding: 6px;'
-    f' color: {INK_MUTED}; font-size: 12px; }}'
+    'QTableWidget { background: #FFFFFF; alternate-background-color: #F6F7F6; border: 1px solid #BFC6CC; gridline-color: #DCE3EB;'
+    f' selection-background-color: #BFC5E4; selection-color: {NAVY}; font-size: 16px; }}'
+    'QHeaderView::section { background: #EDEFEE; color: #3C4766; font-size: 14px; font-weight: 700; border: 0;'
+    ' border-bottom: 1px solid #98A1AE; padding: 0 8px; min-height: 32px; }'
+    'QCheckBox::indicator { width: 20px; height: 20px; }'
     'QScrollArea { border: none; background: transparent; }'
     'QLabel { background: transparent; }'
-    f'QWidget#card {{ background: #FFFFFF; border: 1px solid {LINE}; border-radius: 16px; }}'
-    'QWidget#header { background: #FFFFFF; }')
+    'QMenu { background: #FCFCFA; border: 1px solid #98A1AE; } QMenu::item { padding: 6px 18px; } QMenu::item:selected { background: #BFC5E4; }'
+    'QWidget#card { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #FCFCFA,stop:1 #F3F5F3); border: 1px solid #98A1AE; border-radius: 4px; }'
+    'QWidget#header { background: transparent; }')
 
 
 def brand_file(name:str) -> str:
@@ -415,7 +409,7 @@ class RenameDialog(QDialog):
         self.table.setColumnHidden(3, True) # region: not used, FUGO sorts by country only
         self.table.itemChanged.connect(self._item_changed)
         self.summary = QLabel('')
-        self.summary.setStyleSheet(f'color: {INK_MUTED}; font-size: 12px;')
+        self.summary.setStyleSheet(f'color: #3C4766; font-size: 13px;')
         self.undo = QPushButton('還原上一次改名')
         self.undo.clicked.connect(self._undo)
         apply = QPushButton('套用改名')
@@ -617,7 +611,7 @@ class FileManagerDialog(QDialog):
         if not self.embedded:   # on the start page the bar above already shows the logo
             hl.addWidget(logo_label('logo-wordmark-navy.png', 22))
         title = QLabel('檔案管理')
-        title.setStyleSheet(f'font-size: 18px; font-weight: 600; color: {NAVY};')
+        title.setStyleSheet(f'font-size: 18px; font-weight: 700; letter-spacing: 2px; color: {NAVY};')
         hl.addWidget(title)
         hl.addSpacing(8)
         self.tab_bg = self._seg('背景曲線', True, True, False)
@@ -691,13 +685,14 @@ class FileManagerDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(self.tile_host)
-        self.tile_host.setStyleSheet('background: transparent;')
+        self.tile_host.setObjectName('fugoTiles')
+        self.tile_host.setStyleSheet('QWidget#fugoTiles { background: transparent; }')
         self.pos_earlier = QPushButton('◀ 往前排')
         self.pos_later = QPushButton('往後排 ▶')
         self.pos_earlier.clicked.connect(lambda _=False: self.move_selected(-1))
         self.pos_later.clicked.connect(lambda _=False: self.move_selected(1))
         self.pos_hint = QLabel('')
-        self.pos_hint.setStyleSheet(f'color: {INK_MUTED}; font-size: 12px;')
+        self.pos_hint.setStyleSheet(f'color: #3C4766; font-size: 13px;')
         pos_foot = QHBoxLayout()
         pos_foot.addWidget(self.pos_hint, 1)
         pos_foot.addWidget(self.pos_earlier)
@@ -740,7 +735,7 @@ class FileManagerDialog(QDialog):
         self.list_down.clicked.connect(lambda _=False: self.move_selected(1))
         self.list_manual.clicked.connect(self._manual_order)
         self.list_hint = QLabel('')
-        self.list_hint.setStyleSheet(f'color: {INK_MUTED}; font-size: 12px;')
+        self.list_hint.setStyleSheet(f'color: #3C4766; font-size: 13px;')
         list_foot = QHBoxLayout()
         list_foot.addWidget(self.list_hint, 1)
         list_foot.addWidget(self.list_manual)
@@ -786,7 +781,7 @@ class FileManagerDialog(QDialog):
         self._data_labels:dict[str, QLabel] = {}
         for k, key in enumerate(('入豆溫', '一爆時間', '下豆溫', '發展時間', '烘焙時間', '入豆重量')):
             caption = QLabel(key)
-            caption.setStyleSheet(f'color: {INK_MUTED}; font-size: 12px;')
+            caption.setStyleSheet(f'color: #3C4766; font-size: 13px;')
             value = QLabel('--')
             value.setStyleSheet(f'font-family: {MONO_FONT}; font-size: 16px; font-weight: 600; color: {NAVY};')
             # three across, two rows: the key data stays readable in a low window
@@ -821,7 +816,7 @@ class FileManagerDialog(QDialog):
         main_actions.setSpacing(8)
         main_actions.addWidget(self.b_apply, 3)
         main_actions.addWidget(self.b_queue, 2)
-        self.b_queue.setStyleSheet('font-size: 15px; font-weight: 600; padding: 12px 6px;')
+        self.b_queue.setStyleSheet('font-size: 17px; padding: 8px 6px; min-height: 40px; border-bottom-width: 6px;')
         self.more_menu = QMenu(self)
         more_box = QWidget()
         actions = QGridLayout(more_box)
@@ -850,7 +845,7 @@ class FileManagerDialog(QDialog):
         cl.addLayout(side_actions)
 
         self.status = QLabel('')
-        self.status.setStyleSheet(f'color: {INK_MUTED}; font-size: 12px;')
+        self.status.setStyleSheet(f'color: #3C4766; font-size: 13px;')
         self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         close = QPushButton('不選，直接看曲線' if self.embedded else '關閉')
         close.clicked.connect(self.reject)

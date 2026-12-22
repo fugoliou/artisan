@@ -96,13 +96,17 @@ THEME: Final[str] = (
     f'QDockWidget {{ color: {NAVY}; }}')
 
 # the bar keeps its colours also with the theme switched off
-BAR_STYLE: Final[str] = (
-    f'QToolBar#fugoTopBar {{ background: {NAVY}; border: none; spacing: 10px; padding: 3px 12px; }}'
-    f'QToolBar#fugoTopBar QLabel {{ color: #FFFFFF; font-family: {HAN_FONT}; font-size: 13px; background: transparent; }}'
-    f'QToolBar#fugoTopBar QPushButton {{ background: transparent; color: #FFFFFF; border: 1px solid rgba(255,255,255,0.45);'
-    f' border-radius: 8px; padding: 2px 12px; font-family: {HAN_FONT}; font-size: 13px; }}'
-    f'QToolBar#fugoTopBar QPushButton:hover {{ background: {NAVY_HOVER}; border-color: #FFFFFF; }}'
-    'QToolBar#fugoTopBar QPushButton::menu-indicator { image: none; width: 0; }')
+def bar_style() -> str:
+    """The brand bar as designed (fugo_brand/fugo_theme.qss): navy gradient, raised white keys, the bean name on a plate."""
+    from artisanlib.fugo_style import brand_dir, theme
+    plate = brand_dir().replace('\\', '/') + '/plate.png'
+    return (theme()
+        + 'QToolBar#fugoTopBar { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #36418A,stop:0.5 #2A336F,stop:1 #20275E);'
+        ' border: 0; border-bottom: 2px solid #20275E; spacing: 12px; padding: 0 8px; }'
+        'QToolBar#fugoTopBar QLabel { color: #FFFFFF; font-size: 16px; background: transparent; }'
+        f'QToolBar#fugoTopBar QLabel#plate {{ border-image: url({plate}); color: #20275E; font-size: 26px; font-weight: 700; letter-spacing: 4px; }}'
+        'QToolBar#fugoTopBar QPushButton { min-height: 36px; padding: 0 14px; font-size: 15px; }'
+        'QToolBar#fugoTopBar QPushButton::menu-indicator { image: none; width: 0; }')
 
 
 def _index() -> FileIndex:
@@ -226,25 +230,32 @@ class TopBar(QToolBar):
         self.setMovable(False)
         self.setFloatable(False)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.PreventContextMenu)
-        self.setStyleSheet(BAR_STYLE)
+        self.setStyleSheet(bar_style())
+        self.setFixedHeight(56)
+        self.state = QLabel('')
+        self.bean = QLabel('')   # the batch number, on the left
         lead = QWidget()
         lead.setFixedWidth(10)
         lead.setStyleSheet('background: transparent;')
         self.addWidget(lead)
-        self.addWidget(logo_label('logo-wordmark-white.png', 18))
+        self.addWidget(logo_label('logo-wordmark-white.png', 20))
+        self.addWidget(self.bean)
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         spacer.setStyleSheet('background: transparent;')
         self.addWidget(spacer)
-        self.state = QLabel('')
-        self.bean = QLabel('')
+        # the bean name sits on a plate in the middle of the bar (not in the layout: it stays centred)
+        self.plate = QLabel('', self)
+        self.plate.setObjectName('plate')
+        self.plate.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.plate.setFixedSize(520, 54)
+        self.plate.setVisible(False)
         self.files = QPushButton('檔案管理')
         self.files.setToolTip(f'檔案管理（{FILE_MANAGER_SHORTCUT}）')
         self.files.clicked.connect(lambda _=False: open_file_manager(aw))
         self.more = QPushButton('FUGO')
         self.more.setToolTip('配色、關於')
         self.addWidget(self.state)
-        self.addWidget(self.bean)
         gap = QWidget()
         gap.setFixedWidth(8)
         gap.setStyleSheet('background: transparent;')
@@ -281,6 +292,20 @@ class TopBar(QToolBar):
             return '連線正常', '#6FD3A8'
         return '沒有收到資料', '#F0B4B4'
 
+    def place_plate(self, name:str|None = None) -> None:
+        """Centres the plate with the bean name; hidden while there is no name or no room between the two sides."""
+        if name is not None and name != self.plate.text():
+            self.plate.setText(name)
+        x = (self.width() - self.plate.width()) // 2
+        free = (self.bean.geometry().right() + 12 <= x) and (x + self.plate.width() <= self.state.geometry().left() - 12)
+        self.plate.setVisible(bool(self.plate.text()) and free)
+        self.plate.move(x, 0)
+        self.plate.raise_()
+
+    def resizeEvent(self, event:Any) -> None:
+        super().resizeEvent(event)
+        self.place_plate()
+
     def refresh(self) -> None:
         try:
             qmc = self.aw.qmc
@@ -288,12 +313,14 @@ class TopBar(QToolBar):
             self.state.setText(f'<span style="color:{colour}">●</span> {text}')
             title = str(qmc.title)
             default_title = QApplication.translate('Scope Title', 'Roaster Scope')
-            parts = [] if title in {'', default_title} else [title]
+            name = '' if title in {'', default_title} else title
+            batch = ''
             if qmc.roastbatchnr:
-                parts.append(f'{qmc.roastbatchprefix}{qmc.roastbatchnr}')
+                batch = f'批次 {qmc.roastbatchprefix}{qmc.roastbatchnr}'
             elif qmc.batchcounter > -1:
-                parts.append(f'下一鍋 {qmc.batchprefix}{qmc.batchcounter + 1}')
-            self.bean.setText('　｜　' + '　'.join(parts) if parts else '')
+                batch = f'下一鍋批次 {qmc.batchprefix}{qmc.batchcounter + 1}'
+            self.bean.setText(batch)
+            self.place_plate(name)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
