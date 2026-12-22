@@ -1331,6 +1331,10 @@ class PlaybackPanel(QDockWidget):
                     for n in range(4) if aw.eventslidervisibilities[n])   # all of them, the drum included
             if aw.sliderDock.isVisible():
                 aw.sliderDock.setVisible(False)   # Artisan's own sliders on the left are replaced by the rows here
+            if aw.EventsGroupLayout.isVisible() or any(aw.minieventsflags):
+                # Artisan's event editor row below the chart is not used: events are set in the list of set points
+                aw.minieventsflags = [0, 0, 0]
+                aw.EventsGroupLayout.setVisible(False)
             if signature != self._slider_signature:
                 self._slider_signature = signature
                 self._rebuild_sliders(signature)
