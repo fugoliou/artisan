@@ -279,8 +279,8 @@ def test_resume_before_the_roast_changes_nothing(ctl:PlaybackController) -> None
 
 def test_version_of_a_version_is_named_after_the_bean(ctl:PlaybackController, tmp_path:Any) -> None:
     aw:Any = ctl.aw
-    for name, expected in (('衣索比亞_西達摩_冰山美梨_5kg_#540.alog', '衣索比亞_西達摩_冰山美梨_5kg_#556.alog'),
-            ('衣索比亞_西達摩_冰山美梨_5kg.alog', '衣索比亞_西達摩_冰山美梨_5kg_#556.alog'), ('冰山_#540.alog', '冰山_#556.alog')):
+    for name, expected in (('衣索比亞_冰山美梨_5kg_#540.alog', '衣索比亞_冰山美梨_5kg_#556.alog'),
+            ('衣索比亞_冰山美梨_5kg.alog', '衣索比亞_冰山美梨_5kg_#556.alog'), ('冰山_#540.alog', '冰山_#556.alog')):
         path = os.path.join(str(tmp_path), name)
         with open(path, 'w', encoding='utf-8') as f:
             f.write('{}')

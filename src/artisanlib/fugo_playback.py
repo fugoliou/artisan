@@ -430,7 +430,7 @@ class PlaybackController:
         batch = f'{qmc.roastbatchprefix}{qmc.roastbatchnr}' if qmc.roastbatchnr else 'modified'
         batch = ''.join('-' if ch in '\\/:*?"<>|' else ch for ch in batch) # characters not allowed in Windows file names
         # a version of a version is named after the bean, not after the former version:
-        # 國家_產區_豆名_5kg_#540 modified in batch 556 becomes 國家_產區_豆名_5kg_#556 (see artisanlib/fugo_beans.py)
+        # 國家_豆名_5kg_#540 modified in batch 556 becomes 國家_豆名_5kg_#556 (see artisanlib/fugo_beans.py)
         parsed = parse_name(stem)
         if parsed is not None and parsed['version']:
             stem = stem[:len(stem) - len(str(parsed['version'])) - 1]

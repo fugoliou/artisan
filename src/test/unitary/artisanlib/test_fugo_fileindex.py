@@ -115,7 +115,7 @@ def test_remove_origin_untags_files(index:FileIndex, tmp_path:Any) -> None:
     assert '巴西' in index.origins()
 
 def test_scheme_names_need_no_tags(index:FileIndex, tmp_path:Any) -> None:
-    a = touch(tmp_path, '瓜地馬拉_安提瓜_花神 經典款_5kg_#556.alog')
+    a = touch(tmp_path, '瓜地馬拉_花神 經典款_5kg_#556.alog')
     assert index.origin(a) == '瓜地馬拉' and index.region(a) == '安提瓜' and index.kg(a, {'kg': 4.0}) == 5.0
     assert index.kind(a) == BACKGROUND
     index.set_region(a, '薇薇特南果')        # a tag set by hand wins
@@ -124,9 +124,9 @@ def test_scheme_names_need_no_tags(index:FileIndex, tmp_path:Any) -> None:
 def test_rename_batch_and_undo(index:FileIndex, tmp_path:Any) -> None:
     a = touch(tmp_path, '丹桂.alog')
     b = touch(tmp_path, '冰山.alog')
-    touch(tmp_path, '衣索比亞_西達摩_冰山美梨_5kg.alog')
+    touch(tmp_path, '衣索比亞_冰山美梨_5kg.alog')
     index.set_favourite(a, True)
-    done, errors = index.rename_batch([(a, '衣索比亞_耶家雪啡_丹桂_5kg'), (b, '衣索比亞_西達摩_冰山美梨_5kg')])
+    done, errors = index.rename_batch([(a, '衣索比亞_耶家雪啡 丹桂_5kg'), (b, '衣索比亞_冰山美梨_5kg')])
     assert len(done) == 1 and len(errors) == 1 and os.path.isfile(b)          # the name already taken is refused
     new = done[0][1]
     assert index.favourite(new) and index.origin(new) == '衣索比亞'

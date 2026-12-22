@@ -3,9 +3,10 @@
 # FUGO CAFFE modification of Artisan (Coffed 5kg):
 #   requirement 4  bean catalogue and file naming scheme of the file manager (no GUI code in here)
 #
-# File names of background curves:   國家_產區_豆名_公斤kg[_版本].alog
-#   瓜地馬拉_安提瓜_花神 經典款_5kg.alog          the standard curve of a bean
-#   瓜地馬拉_安提瓜_花神 經典款_5kg_#556.alog     the version modified while roasting batch #556
+# File names of background curves:   國家_豆名_公斤kg[_版本].alog
+#   瓜地馬拉_花神 經典款_5kg.alog          the standard curve of a bean
+#   瓜地馬拉_花神 經典款_5kg_#556.alog     the version modified while roasting batch #556
+# FUGO sorts by country only: the region of the bean list is kept as data but is neither shown nor part of the name.
 #
 # LICENSE
 # This program or module is free software: you can redistribute it and/or modify
@@ -140,9 +141,9 @@ def match_place(text:str) -> tuple[str, str]:
     return country, region
 
 def short_name(bean:Bean) -> str:
-    """Name of a bean without a leading country or region, which the file name states in fields of their own."""
+    """Name of a bean without a leading country, which the file name states in a field of its own."""
     words = bean.name.split()
-    while len(words) > 1 and _fold(words[0]) in {_fold(bean.country), _fold(bean.region)}:
+    if len(words) > 1 and _fold(words[0]) == _fold(bean.country):
         words = words[1:]
     return ' '.join(words)
 
@@ -153,10 +154,10 @@ def clean_part(text:str) -> str:
 def kg_text(kg:float|None) -> str:
     return '' if kg is None or kg <= 0 else f'{kg:g}kg'
 
-def build_name(country:str, region:str, bean:str, kg:float|None, version:str = '') -> str:
+def build_name(country:str, bean:str, kg:float|None, version:str = '') -> str:
     """File name (without extension) of the naming scheme. Country, bean and kg are required."""
-    parts = [clean_part(country), clean_part(region) or NO_REGION, clean_part(bean), kg_text(kg)]
-    if not parts[0] or not parts[2] or not parts[3]:
+    parts = [clean_part(country), clean_part(bean), kg_text(kg)]
+    if not all(parts):
         return ''
     if clean_part(version):
         parts.append(clean_part(version))
@@ -165,13 +166,14 @@ def build_name(country:str, region:str, bean:str, kg:float|None, version:str = '
 def parse_name(stem:str) -> dict[str, object]|None:
     """Fields of a file name following the naming scheme, None for any other name."""
     parts = stem.split(SEPARATOR)
-    if len(parts) < 4:
+    if len(parts) < 3:
         return None
-    m = _KG_PART.match(parts[3].strip())
-    if not m or not parts[0].strip() or not parts[2].strip():
+    m = _KG_PART.match(parts[2].strip())
+    if not m or not parts[0].strip() or not parts[1].strip():
         return None
-    return {'country': parts[0].strip(), 'region': parts[1].strip() or NO_REGION, 'bean': parts[2].strip(), 'kg': float(m.group(1)),
-        'version': SEPARATOR.join(parts[4:]).strip()}
+    country = parts[0].strip()
+    return {'country': country, 'region': next((b.region for b in match_beans(parts[1]) if b.country == country), NO_REGION),
+        'bean': parts[1].strip(), 'kg': float(m.group(1)), 'version': SEPARATOR.join(parts[3:]).strip()}
 
 def split_version(stem:str) -> tuple[str, str]:
     """(name, version) of a free form name like 冰山_#556."""
@@ -205,7 +207,7 @@ def group_key(stem:str) -> tuple[str, int, str]:
     """Sort key keeping the versions of one bean together: the standard curve first, then the newest version."""
     parsed = parse_name(stem)
     if parsed is not None:
-        base = SEPARATOR.join([str(parsed['country']), str(parsed['region']), str(parsed['bean']), kg_text(float(str(parsed['kg'])))])
+        base = SEPARATOR.join([str(parsed['country']), str(parsed['bean']), kg_text(float(str(parsed['kg'])))])
         version = str(parsed['version'])
     else:
         base, version = split_version(stem)
