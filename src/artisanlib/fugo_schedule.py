@@ -1,0 +1,743 @@
+#
+# ABOUT
+# FUGO CAFFE modification of Artisan (Coffed 5kg):
+#   today's roast schedule (left panel), one key to prepare the next roast, parameters per bean
+#   (start values, first crack, end-of-roast rule) and the end-of-roast strip above the chart.
+#
+# Everything is done through Artisan's own functions: OFF/RESET/ON/START, the background loader, the event
+# sliders (start values) and the FC button's function. Nothing is sent to the machine at the end of a roast:
+# the Santoker protocol of Artisan has no command for the drop door or the cooler, so the end is announced
+# on screen and by sound, and the operator drops the beans.
+#
+# The rules and the stored data live in artisanlib/fugo_roastplan.py (no GUI, unit tested).
+#
+# LICENSE
+# This program or module is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+
+import logging
+import os
+from typing import Any, Final, TYPE_CHECKING
+
+from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtWidgets import (QBoxLayout, QCheckBox, QDockWidget, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
+    QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
+
+from artisanlib.util import getDataDirectory
+from artisanlib import fugo_files
+from artisanlib.fugo_disconnect import AlarmSound
+from artisanlib.fugo_playback import (CYAN_100, HAN_FONT, INK_MUTED, MONO_FONT, NAVY, PANEL_STYLE, PAPER, SUCCESS, WARNING, format_time,
+    status_chip_style, step_button)
+from artisanlib.fugo_roastplan import (FINISH, IDLE, PLAN_FILENAME, RUNNING, WAIT_TEMP, WAIT_TIME, RoastPlan, bean_key, bean_subtitle,
+    bean_title, end_decision)
+
+if TYPE_CHECKING:
+    from artisanlib.main import ApplicationWindow # pylint: disable=unused-import
+
+_log: Final[logging.Logger] = logging.getLogger(__name__)
+
+REFRESH_MS: Final[int] = 300
+DANGER: Final[str] = '#A63A3A'
+
+
+class RoastDirector:
+    """Watches the roast: marks first crack, applies the end-of-roast rule, keeps the schedule in step
+    and runs the 'prepare next roast' sequence."""
+
+    def __init__(self, aw:'ApplicationWindow', plan:RoastPlan) -> None:
+        self.aw = aw
+        self.plan = plan
+        self.sound = AlarmSound(aw)
+        self.state:str = IDLE
+        self.left:float|None = None
+        self.silenced:bool = False
+        self.preparing:bool = False
+        self._roasting:bool = False
+        self._fc_auto_tried:bool = False
+        self._fc_auto_idx:int = -1
+        self._fc_seen:int = 0
+        self._finished:bool = False
+        self._dropped:bool = False
+        self._sounding:bool = False
+        self._wait_ticks:int = 0
+
+    # -- which bean ------------------------------------------------------------------------------
+
+    def current_path(self) -> str:
+        """The curve being roasted: that of the schedule, else whatever background is loaded."""
+        current = self.plan.current()
+        if current is not None:
+            return str(current['path'])
+        return str(self.aw.qmc.backgroundpath or '')
+
+    def current_key(self) -> str:
+        path = self.current_path()
+        return bean_key(path) if path else ''
+
+    # -- readings ----------------------------------------------------------------------------------
+
+    def roasting(self) -> bool:
+        qmc = self.aw.qmc
+        return bool(qmc.flagstart) and qmc.timeindex[0] > -1
+
+    def bt(self) -> float|None:
+        series = self.aw.qmc.temp2
+        if len(series) > 0 and series[-1] is not None and series[-1] != -1:
+            return float(series[-1])
+        return None
+
+    def first_crack(self) -> tuple[float, float]|None:
+        """(bean temperature, roast time in seconds) of first crack of the running roast."""
+        qmc = self.aw.qmc
+        idx = qmc.timeindex[2]
+        if idx > 0 and idx < len(qmc.timex) and idx < len(qmc.temp2):
+            return float(qmc.temp2[idx]), float(qmc.timex[idx] - qmc.timex[max(0, qmc.timeindex[0])])
+        return None
+
+    def development(self) -> float|None:
+        qmc = self.aw.qmc
+        idx = qmc.timeindex[2]
+        if idx > 0 and idx < len(qmc.timex):
+            return float(qmc.timex[-1] - qmc.timex[idx])
+        return None
+
+    # -- the roast ---------------------------------------------------------------------------------
+
+    def _stop_sound(self) -> None:
+        if self._sounding:
+            self.sound.stop()
+            self._sounding = False
+
+    def silence(self) -> None:
+        self.silenced = True
+        self._stop_sound()
+
+    def tick(self) -> None:
+        try:
+            qmc = self.aw.qmc
+            roasting = self.roasting()
+            if roasting and not self._roasting:
+                self._fc_auto_tried = False
+                self._fc_auto_idx = -1
+                self._fc_seen = 0
+                self._finished = self._dropped = self.silenced = False
+            self._roasting = roasting
+            key = self.current_key()
+            if not roasting or not key:
+                self.state, self.left = IDLE, None
+                self._stop_sound()
+                return
+            params = self.plan.params(key)
+            bt = self.bt()
+            if qmc.timeindex[6] > 0:
+                # dropped: the roast of the schedule is done
+                self.state, self.left = IDLE, None
+                self._stop_sound()
+                if not self._dropped:
+                    self._dropped = True
+                    self.plan.finish_current()
+                return
+            # first crack: marked by Artisan's own function once the bean reaches its temperature (after the turning point)
+            if (qmc.timeindex[2] == 0 and not self._fc_auto_tried and params['fc_auto'] and params['fc_temp'] is not None
+                    and qmc.TPalarmtimeindex is not None and bt is not None and bt >= float(params['fc_temp'])):
+                self._fc_auto_tried = True
+                qmc.mark1Cstart()
+                self._fc_auto_idx = qmc.timeindex[2]
+                self.aw.sendmessage(f'自動標記一爆：豆溫 {bt:.1f}°')
+            idx = qmc.timeindex[2]
+            if idx > 0 and idx != self._fc_seen:
+                self._fc_seen = idx
+                fc = self.first_crack()
+                if fc is not None:
+                    self.plan.set_param(key, 'fc_time', round(fc[1]))
+                    if idx != self._fc_auto_idx:
+                        # marked by the operator: this corrects the temperature kept for the bean
+                        self.plan.set_param(key, 'fc_temp', round(fc[0], 1))
+                        self.aw.sendmessage(f'一爆由你標記：這款豆的一爆溫度更新為 {fc[0]:.1f}°')
+            state, left = end_decision(bt, self.development(), params)
+            if state == FINISH:
+                self._finished = True
+            if self._finished:
+                state, left = FINISH, None   # once reached it stays, whatever the temperature does
+                if not self._sounding and not self.silenced:
+                    self.sound.start()
+                    self._sounding = True
+                    self.aw.sendmessage('到達結束條件：請下豆')
+            self.state, self.left = state, left
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
+    # -- prepare the next roast ------------------------------------------------------------------------
+
+    def prepare_next(self) -> None:
+        """One key: end and save this roast, reset, load the next curve of the schedule, start monitoring and
+        recording, and send the start values of the bean."""
+        qmc = self.aw.qmc
+        if self.preparing:
+            return
+        if not self.plan.queue():
+            QMessageBox.information(self.aw, '準備下一鍋', '排程是空的，請先按「＋ 加一鍋」。')
+            return
+        path = str(self.plan.queue()[0]['path'])
+        if not os.path.isfile(path):
+            QMessageBox.warning(self.aw, '準備下一鍋', f'找不到下一鍋的曲線檔：\n{path}\n請把它從排程刪掉再加一次。')
+            return
+        if self.roasting() and qmc.timeindex[6] == 0 and QMessageBox.question(self.aw, '準備下一鍋',
+                '這一鍋還沒標記下豆。\n確定要結束這一鍋並準備下一鍋嗎？') != QMessageBox.StandardButton.Yes:
+            return
+        self.preparing = True
+        self._stop_sound()
+        self._wait_ticks = 0
+        if qmc.flagon:
+            qmc.OffMonitor()   # Artisan ends the recording and saves it if automatic saving is set up
+        QTimer.singleShot(300, self._prepare_reset)
+
+    def _abort(self, text:str) -> None:
+        self.preparing = False
+        self.aw.sendmessage(text)
+
+    def _prepare_reset(self) -> None:
+        try:
+            qmc = self.aw.qmc
+            # (the ON button is disabled by Artisan from OFF until its close down, automatic saving included, is done)
+            busy = bool(qmc.flagon or qmc.flagstart or getattr(qmc, 'flagsamplingthreadrunning', False)
+                or not self.aw.buttonONOFF.isEnabled())
+            if (busy or self._wait_ticks == 0) and self._wait_ticks < 60:
+                # Artisan is still closing down (it ends the recording and saves it after the last sample);
+                # one more round after it is done, so its queued work has run
+                self._wait_ticks = self._wait_ticks + 1 if busy else 60
+                QTimer.singleShot(250, self._prepare_reset)
+                return
+            if not qmc.reset(redraw=True, soundOn=False):   # Artisan asks to save unsaved data itself
+                self._abort('準備下一鍋已取消')
+                return
+            item = self.plan.start_next()
+            if item is None:
+                self._abort('排程是空的')
+                return
+            path = str(item['path'])
+            self.aw.loadbackgroundRedraw(path, False, True)
+            qmc.title = bean_title(path)   # used by the automatic file name (~title)
+            qmc.turn_playback_event_ON()   # a scheduled curve is there to be replayed
+            self.aw.updatePlaybackIndicatorSignal.emit()
+            self.aw.dashboard.hide_dashboard()
+            qmc.ToggleMonitor()
+            QTimer.singleShot(2000, self._prepare_start)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+            self._abort(f'準備下一鍋失敗：{e}')
+
+    def _prepare_start(self) -> None:
+        try:
+            qmc = self.aw.qmc
+            if not qmc.flagon:
+                self._abort('無法開始監看：請確認與烘豆機的連線')
+                return
+            if not qmc.flagstart:
+                qmc.ToggleRecorder()
+            QTimer.singleShot(1500, self._prepare_values)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+            self._abort(f'準備下一鍋失敗：{e}')
+
+    def _prepare_values(self) -> None:
+        try:
+            sent = self.send_start_values()
+            self.aw.sendmessage(f'下一鍋已準備好：{bean_title(self.current_path())}' + (f'（已送出 {sent}）' if sent else '') + '，可以入豆')
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+        self.preparing = False
+
+    def send_start_values(self) -> str:
+        """Sends the start values of the bean through Artisan's own slider path (as a manual change would be)."""
+        aw = self.aw
+        key = self.current_key()
+        if not key:
+            return ''
+        start = self.plan.params(key)['start']
+        sent:list[str] = []
+        for n in range(4):
+            name = aw.qmc.etypesf(n)
+            if name in start and start[name] is not None:
+                value = max(int(aw.eventslidermin[n]), min(int(aw.eventslidermax[n]), int(start[name])))
+                aw.moveslider(n, value, forceLCDupdate=True)
+                aw.sliderReleased(n, force=True)
+                sent.append(f'{name} {value}')
+        return '、'.join(sent)
+
+
+CARD_STYLE: Final[str] = (
+    'QFrame#card { background: #FFFFFF; border: 1px solid #DCE2E5; border-radius: 10px; }'
+    f'QFrame#card[role="now"] {{ border: 2px solid {SUCCESS}; }}'
+    f'QFrame#card[role="next"] {{ border: 2px solid {NAVY}; }}'
+    f'QFrame#card[picked="yes"] {{ background: {CYAN_100}; }}'
+    f'QLabel#name {{ font-size: 15px; font-weight: 700; color: {NAVY}; }}'
+    f'QLabel#sub {{ font-size: 12px; color: {INK_MUTED}; }}'
+    'QLabel#chips { font-size: 12px; color: #1B6F93; }'
+    'QLabel#tag { font-size: 11px; font-weight: 700; }'
+    'QPushButton#mini { min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px; padding: 0; font-size: 14px; }')
+
+
+class Card(QFrame):
+    """One roast of the schedule."""
+
+    def __init__(self, panel:'SchedulePanel', path:str, item_id:str|None, role:str, tag:str, picked:bool) -> None:
+        super().__init__()
+        self.panel = panel
+        self.path = path
+        self.setObjectName('card')
+        self.setProperty('role', role)
+        self.setProperty('picked', 'yes' if picked else 'no')
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        box = QVBoxLayout(self)
+        box.setContentsMargins(10, 7, 8, 8)
+        box.setSpacing(2)
+        head = QHBoxLayout()
+        head.setSpacing(4)
+        if tag:
+            label = QLabel(tag)
+            label.setObjectName('tag')
+            label.setStyleSheet(f'color: {SUCCESS if role == "now" else NAVY};')
+            head.addWidget(label)
+        head.addStretch(1)
+        if item_id is not None:
+            for text, tip, action in (('↑', '往前排', lambda _=False, i=item_id: panel.move(i, -1)),
+                    ('↓', '往後排', lambda _=False, i=item_id: panel.move(i, 1)), ('×', '從排程拿掉', lambda _=False, i=item_id: panel.remove(i))):
+                b = QPushButton(text)
+                b.setObjectName('mini')
+                b.setToolTip(tip)
+                b.setAccessibleName(tip)
+                b.clicked.connect(action)
+                head.addWidget(b)
+        name = QLabel(bean_title(path))
+        name.setObjectName('name')
+        name.setWordWrap(True)
+        sub = QLabel(bean_subtitle(path) + ('' if os.path.isfile(path) else '　找不到檔案'))
+        sub.setObjectName('sub')
+        chips = QLabel(panel.summary(path))
+        chips.setObjectName('chips')
+        chips.setWordWrap(True)
+        box.addLayout(head)
+        box.addWidget(name)
+        box.addWidget(sub)
+        box.addWidget(chips)
+
+    def mousePressEvent(self, event:Any) -> None:
+        self.panel.pick(self.path)
+        super().mousePressEvent(event)
+
+
+class SchedulePanel(QDockWidget):
+    """Left hand panel: today's roasts as cards, in the order they will be roasted."""
+
+    def __init__(self, aw:'ApplicationWindow', director:RoastDirector) -> None:
+        super().__init__('今日排程', aw)
+        self.aw = aw
+        self.d = director
+        self.plan = director.plan
+        self.picked:str = ''        # path of the card whose parameters are shown
+        self._signature:object = None
+        self.setObjectName('fugoSchedulePanel')
+        self.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
+        self.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
+        body = QWidget()
+        body.setObjectName('fugoScheduleBody')
+        body.setStyleSheet(PANEL_STYLE + CARD_STYLE + f'QWidget#fugoScheduleBody {{ background: {PAPER}; }}'
+            'QScrollArea { border: none; background: transparent; }')
+        self.count = QLabel('')
+        self.count.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
+        self.cards_host = QWidget()
+        self.cards_host.setStyleSheet('background: transparent;')
+        self.cards = QVBoxLayout(self.cards_host)
+        self.cards.setContentsMargins(0, 0, 4, 0)
+        self.cards.setSpacing(8)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(self.cards_host)
+        add = QPushButton('＋ 加一鍋')
+        add.setToolTip('開啟豆單，選好後按「＋ 加入排程」')
+        add.clicked.connect(lambda _=False: fugo_files.open_file_manager(aw))
+        again = QPushButton('同一款再一鍋')
+        again.setToolTip('點選的那一鍋再排一鍋；沒點選就是現在這鍋')
+        again.clicked.connect(self._again)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(add)
+        row.addWidget(again)
+        self.prepare = QPushButton('準備下一鍋')
+        self.prepare.setObjectName('primary')
+        self.prepare.setToolTip('存檔 → 重置 → 載入下一鍋的曲線 → 開始監看與記錄 → 送出起始火力／風量／滾筒')
+        self.prepare.clicked.connect(lambda _=False: self.d.prepare_next())
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(10)
+        layout.addWidget(self.count)
+        layout.addWidget(scroll, 1)
+        layout.addLayout(row)
+        layout.addWidget(self.prepare)
+        body.setMinimumWidth(250)
+        body.setMaximumWidth(320)
+        self.setWidget(body)
+
+    def summary(self, path:str, separator:str = '\n') -> str:
+        p = self.plan.params(bean_key(path))
+        parts = [f'{name[:1] if name not in ("滾筒",) else "滾筒"} {value}' for name, value in p['start'].items() if value is not None]
+        parts.append(f"一爆 {float(p['fc_temp']):g}°" if p['fc_temp'] is not None else '一爆 尚無紀錄')
+        text = '　'.join(parts)
+        if p['end_temp'] is not None or p['dev_time'] is not None:
+            text += separator + ('結束 ' + '／'.join(x for x in (f"{float(p['end_temp']):g}°" if p['end_temp'] is not None else '',
+                format_time(p['dev_time']) if p['dev_time'] is not None else '') if x))
+        return text
+
+    def pick(self, path:str) -> None:
+        self.picked = '' if self.picked == path else path
+        self._signature = None
+        self.refresh()
+
+    def move(self, item_id:str, delta:int) -> None:
+        self.plan.move(item_id, delta)
+        self.refresh()
+
+    def remove(self, item_id:str) -> None:
+        self.plan.remove(item_id)
+        self.refresh()
+
+    def _again(self) -> None:
+        picked = next((i['id'] for i in self.plan.queue() if i['path'] == self.picked), None)
+        if self.plan.duplicate(picked) is None:
+            path = self.d.current_path()
+            if path:
+                self.plan.add(path)
+            else:
+                QMessageBox.information(self.aw, '同一款再一鍋', '還沒有可以複製的鍋次，請先按「＋ 加一鍋」。')
+        self.refresh()
+
+    def shown_path(self) -> str:
+        """The curve whose parameters are shown: the card picked, else the roast in progress, else the next one."""
+        if self.picked:
+            return self.picked
+        current = self.d.current_path()
+        if current:
+            return current
+        queue = self.plan.queue()
+        return str(queue[0]['path']) if queue else ''
+
+    def refresh(self) -> None:
+        try:
+            queue = self.plan.queue()
+            current = self.plan.current()
+            keys = {bean_key(str(i['path'])) for i in queue} | ({bean_key(str(current['path']))} if current else set())
+            signature = (tuple((i['id'], i['path']) for i in queue), None if current is None else current['id'], self.picked,
+                tuple(sorted((k, str(self.plan.data['beans'].get(k))) for k in keys)))
+            if signature != self._signature:
+                self._signature = signature
+                while self.cards.count():
+                    entry = self.cards.takeAt(0)
+                    widget = entry.widget() if entry is not None else None
+                    if widget is not None:
+                        widget.hide()
+                        widget.setParent(None)
+                        widget.deleteLater()
+                if current is not None:
+                    self.cards.addWidget(Card(self, str(current['path']), None, 'now', '現在這鍋', self.picked == current['path']))
+                for k, item in enumerate(queue):
+                    self.cards.addWidget(Card(self, str(item['path']), str(item['id']), 'next' if k == 0 else '', '下一鍋' if k == 0 else '',
+                        self.picked == item['path']))
+                if current is None and not queue:
+                    hint = QLabel('還沒有排程。\n按「＋ 加一鍋」從豆單選，\n選好後按「＋ 加入排程」。')
+                    hint.setStyleSheet(f'color: {INK_MUTED}; font-size: 13px;')
+                    self.cards.addWidget(hint)
+                self.cards.addStretch(1)
+            done = self.plan.done_today()
+            self.count.setText(f'今天已完成 {done} 鍋　還有 {len(queue)} 鍋')
+            self.prepare.setEnabled(bool(queue) and not self.d.preparing)
+            self.prepare.setText('準備中…' if self.d.preparing else '準備下一鍋')
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
+
+class BeanParams(QWidget):
+    """Parameters of one bean, shown in the right hand panel above the set points. Closed it is one line."""
+
+    def __init__(self, aw:'ApplicationWindow', director:RoastDirector, schedule:SchedulePanel, playback_panel:Any) -> None:
+        super().__init__()
+        self.aw = aw
+        self.d = director
+        self.plan = director.plan
+        self.schedule = schedule
+        self.playback_panel = playback_panel
+        self.key:str = ''
+        self._built:object = None
+        self._loading:bool = False
+        self._start_spins:dict[str, QSpinBox] = {}
+        self.head = QPushButton('')
+        self.head.setStyleSheet('text-align: left; padding: 8px 10px; font-size: 13px;')
+        self.head.clicked.connect(self._toggle)
+        self.form = QFrame()
+        self.form.setObjectName('fugoBeanForm')
+        self.form.setStyleSheet('QFrame#fugoBeanForm { background: #FFFFFF; border: 1px solid #DCE2E5; border-radius: 10px; }'
+            f'QLabel#sec {{ color: #1B87B4; font-size: 12px; font-weight: 700; }}'
+            'QSpinBox, QDoubleSpinBox { font-size: 16px; min-height: 26px; min-width: 76px; font-family: ' + MONO_FONT + '; font-weight: 600;'
+            f' color: {NAVY}; background: #EBEFF1; border: 1px solid rgba(32,39,94,0.28); border-radius: 8px; padding: 2px; }}'
+            'QPushButton#step { min-width: 32px; max-width: 32px; min-height: 30px; font-size: 17px; }')
+        self.grid = QGridLayout(self.form)
+        self.grid.setContentsMargins(10, 8, 10, 8)
+        self.grid.setHorizontalSpacing(5)
+        self.grid.setVerticalSpacing(4)
+        self.grid.setColumnStretch(0, 1)
+        self.form.setVisible(False)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        layout.addWidget(self.head)
+        layout.addWidget(self.form)
+
+    def _toggle(self) -> None:
+        self.form.setVisible(not self.form.isVisible())
+        self.playback_panel.suppress_setpoints = self.form.isVisible()   # the list of set points makes room
+        self.refresh()
+
+    def _section(self, row:int, text:str) -> int:
+        label = QLabel(text)
+        label.setObjectName('sec')
+        self.grid.addWidget(label, row, 0, 1, 4)
+        return row + 1
+
+    def _row(self, row:int, text:str, spin:Any, step:float) -> int:
+        spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        spin.setKeyboardTracking(False)
+        spin.setAccessibleName(text)
+        minus = step_button('−', f'{text} 減')
+        plus = step_button('+', f'{text} 加')
+        minus.clicked.connect(lambda _=False: spin.setValue(spin.value() - step))
+        plus.clicked.connect(lambda _=False: spin.setValue(spin.value() + step))
+        self.grid.addWidget(QLabel(text), row, 0)
+        self.grid.addWidget(minus, row, 1)
+        self.grid.addWidget(spin, row, 2)
+        self.grid.addWidget(plus, row, 3)
+        return row + 1
+
+    def _set(self, name:str, value:Any) -> None:
+        if not self._loading and self.key:
+            self.plan.set_param(self.key, name, value)
+
+    def _set_start(self, event_name:str, spin:QSpinBox) -> None:
+        if not self._loading and self.key:
+            self.plan.set_start(self.key, event_name, None if spin.value() == spin.minimum() else spin.value())
+
+    def _build(self, sliders:tuple[tuple[str, int, int], ...]) -> None:
+        while self.grid.count():
+            entry = self.grid.takeAt(0)
+            widget = entry.widget() if entry is not None else None
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+        self._start_spins = {}
+        row = self._section(0, '起始設定（按「準備下一鍋」時送出）')
+        for name, vmin, vmax in sliders:
+            spin = QSpinBox()
+            spin.setRange(vmin - 1, vmax)
+            spin.setSpecialValueText('不送')     # the value below the minimum: this one is left alone
+            spin.valueChanged.connect(lambda _v, n=name, s=spin: self._set_start(n, s))
+            row = self._row(row, name, spin, 5)
+            self._start_spins[name] = spin
+        row = self._section(row, '一爆（到溫度自動標記；你自己按會更新這個溫度）')
+        self.fc_temp = QDoubleSpinBox()
+        self.fc_temp.setRange(0, 300)
+        self.fc_temp.setDecimals(1)
+        self.fc_temp.setSuffix('°')
+        self.fc_temp.setSpecialValueText('未設')
+        self.fc_temp.valueChanged.connect(lambda v: self._set('fc_temp', None if v <= 0 else round(v, 1)))
+        row = self._row(row, '一爆溫度', self.fc_temp, 0.5)
+        self.fc_auto = QCheckBox('到溫度自動標一爆')
+        self.fc_auto.toggled.connect(lambda on: self._set('fc_auto', bool(on)))
+        self.fc_time = QLabel('')
+        self.fc_time.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
+        self.grid.addWidget(self.fc_auto, row, 0)
+        self.grid.addWidget(self.fc_time, row, 1, 1, 3, Qt.AlignmentFlag.AlignRight)
+        row = self._section(row + 1, '結束判斷')
+        self.end_temp = QDoubleSpinBox()
+        self.end_temp.setRange(0, 300)
+        self.end_temp.setDecimals(1)
+        self.end_temp.setSuffix('°')
+        self.end_temp.setSpecialValueText('未設')
+        self.end_temp.valueChanged.connect(lambda v: self._set('end_temp', None if v <= 0 else round(v, 1)))
+        row = self._row(row, '目標下豆溫', self.end_temp, 0.5)
+        self.dev_time = QSpinBox()
+        self.dev_time.setRange(0, 900)
+        self.dev_time.setSuffix(' 秒')
+        self.dev_time.setSpecialValueText('未設')
+        self.dev_time.valueChanged.connect(lambda v: self._set('dev_time', None if v <= 0 else int(v)))
+        row = self._row(row, '一爆後目標時間', self.dev_time, 5)
+        self.tolerance = QDoubleSpinBox()
+        self.tolerance.setRange(0, 10)
+        self.tolerance.setDecimals(1)
+        self.tolerance.setSuffix('°')
+        self.tolerance.valueChanged.connect(lambda v: self._set('tolerance', round(v, 1)))
+        row = self._row(row, '溫度先到：容許超過', self.tolerance, 0.5)
+        self.compensation = QSpinBox()
+        self.compensation.setRange(0, 120)
+        self.compensation.setSuffix(' 秒')
+        self.compensation.valueChanged.connect(lambda v: self._set('compensation', int(v)))
+        self._row(row, '時間先到：最多補償', self.compensation, 5)
+
+    def refresh(self) -> None:
+        try:
+            aw = self.aw
+            path = self.schedule.shown_path()
+            self.key = bean_key(path) if path else ''
+            self.setVisible(bool(self.key))
+            if not self.key:
+                return
+            p = self.plan.params(self.key)
+            arrow = '▾' if self.form.isVisible() else '▸'
+            self.head.setText(f'{arrow} {bean_title(path)} 的參數　{self.schedule.summary(path, '　')}')
+            if not self.form.isVisible():
+                return
+            sliders = tuple((aw.qmc.etypesf(n), int(aw.eventslidermin[n]), int(aw.eventslidermax[n]))
+                for n in range(4) if aw.eventslidervisibilities[n])
+            if sliders != self._built:
+                self._built = sliders
+                self._build(sliders)
+            self._loading = True
+            try:
+                for name, spin in self._start_spins.items():
+                    value = p['start'].get(name)
+                    self._show(spin, spin.minimum() if value is None else int(value))
+                self._show(self.fc_temp, 0 if p['fc_temp'] is None else float(p['fc_temp']))
+                self._show(self.end_temp, 0 if p['end_temp'] is None else float(p['end_temp']))
+                self._show(self.dev_time, 0 if p['dev_time'] is None else int(p['dev_time']))
+                self._show(self.tolerance, float(p['tolerance']))
+                self._show(self.compensation, int(p['compensation']))
+                if self.fc_auto.isChecked() != bool(p['fc_auto']):
+                    self.fc_auto.setChecked(bool(p['fc_auto']))
+                self.fc_time.setText('' if p['fc_time'] is None else f"上次一爆 {format_time(p['fc_time'])}")
+            finally:
+                self._loading = False
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
+    @staticmethod
+    def _show(spin:Any, value:float) -> None:
+        if not spin.hasFocus() and abs(spin.value() - value) > 1e-6:
+            spin.setValue(value)
+
+
+class EndStrip(QFrame):
+    """Above the chart while roasting: first crack, time since, the targets and what the end-of-roast rule says."""
+
+    def __init__(self, aw:'ApplicationWindow', director:RoastDirector) -> None:
+        super().__init__()
+        self.aw = aw
+        self.d = director
+        self.setObjectName('fugoEndStrip')
+        self.setStyleSheet(f'QFrame#fugoEndStrip {{ background: #FFFFFF; border: 2px solid {WARNING}; border-radius: 10px; }}'
+            f'QLabel {{ font-family: {HAN_FONT}; font-size: 12px; color: {INK_MUTED}; background: transparent; }}'
+            f'QLabel#value {{ font-family: {MONO_FONT}; font-size: 20px; font-weight: 600; color: {NAVY}; }}')
+        row = QHBoxLayout(self)
+        row.setContentsMargins(14, 6, 10, 6)
+        row.setSpacing(26)
+        self.values:list[QLabel] = []
+        self.captions:list[QLabel] = []
+        for _ in range(3):
+            box = QVBoxLayout()
+            box.setSpacing(0)
+            caption = QLabel('')
+            value = QLabel('')
+            value.setObjectName('value')
+            box.addWidget(caption)
+            box.addWidget(value)
+            row.addLayout(box)
+            self.captions.append(caption)
+            self.values.append(value)
+        row.addStretch(1)
+        self.chip = QPushButton('')
+        self.chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chip.clicked.connect(lambda _=False: self.d.silence())
+        row.addWidget(self.chip)
+        self.setVisible(False)
+
+    def refresh(self) -> None:
+        try:
+            d = self.d
+            key = d.current_key()
+            if not d.roasting() or not key or self.aw.qmc.timeindex[6] > 0:
+                self.setVisible(False)
+                return
+            p = d.plan.params(key)
+            if p['fc_temp'] is None and p['end_temp'] is None and p['dev_time'] is None:
+                self.setVisible(False)
+                return
+            self.setVisible(True)
+            fc = d.first_crack()
+            dev = d.development()
+            bt = d.bt()
+            self.captions[0].setText('一爆' if fc is not None else ('一爆（到這個溫度自動標記）' if p['fc_auto'] else '一爆（預計）'))
+            self.values[0].setText(f'{fc[0]:.1f}° ・ {format_time(fc[1])}' if fc is not None else
+                ('--' if p['fc_temp'] is None else f"{float(p['fc_temp']):.1f}°"))
+            self.captions[1].setText('一爆後時間' + ('' if p['dev_time'] is None else f"　目標 {format_time(p['dev_time'])}"))
+            self.values[1].setText('--:--' if dev is None else format_time(dev))
+            self.captions[2].setText('豆溫' + ('' if p['end_temp'] is None else f"　目標 {float(p['end_temp']):.1f}°"))
+            self.values[2].setText('--' if bt is None else f'{bt:.1f}°')
+            left = '' if d.left is None else f' 還要 {format_time(d.left)}'
+            text, background, colour = {
+                IDLE: ('等一爆', '#DCE2E5', '#33384A'),
+                RUNNING: ('一爆後' + left, SUCCESS, '#FFFFFF'),
+                WAIT_TIME: ('溫度到了，等時間' + left, WARNING, '#FFFFFF'),
+                WAIT_TEMP: ('時間到了，等溫度 最多' + left, WARNING, '#FFFFFF'),
+                FINISH: ('下豆！' + ('' if d.silenced else '（點這裡關掉聲音）'), DANGER, '#FFFFFF'),
+            }[d.state]
+            self.chip.setText(text)
+            self.chip.setStyleSheet('QPushButton { ' + status_chip_style(background, colour, 17 if d.state == FINISH else 15) +
+                ' border: none; }')
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
+
+_keep:list[Any] = [] # module level references keep the widgets and the timer alive
+
+def install_schedule(aw:'ApplicationWindow', playback_panel:Any) -> SchedulePanel|None:
+    try:
+        plan = RoastPlan(os.path.join(getDataDirectory(), PLAN_FILENAME))
+        director = RoastDirector(aw, plan)
+        panel = SchedulePanel(aw, director)
+        aw.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, panel)
+        params = BeanParams(aw, director, panel, playback_panel)
+        body = playback_panel.body_layout
+        body.insertWidget(max(0, body.indexOf(playback_panel.setpoints)), params)
+        strip = EndStrip(aw, director)
+        item = aw.midlayout.itemAt(0)
+        chart_column = item.layout() if item is not None else None
+        if isinstance(chart_column, QBoxLayout):
+            chart_column.insertWidget(1, strip)   # below the readouts, above the chart
+
+        def add(path:str) -> None:
+            plan.add(path)
+            panel.refresh()
+        fugo_files.queue_hook = add
+
+        def tick() -> None:
+            director.tick()
+            panel.refresh()
+            params.refresh()
+            strip.refresh()
+        timer = QTimer(aw)
+        timer.setInterval(REFRESH_MS)
+        timer.timeout.connect(tick)
+        timer.start()
+        _keep.extend([plan, director, panel, params, strip, timer])
+        tick()
+        return panel
+    except Exception as e: # pylint: disable=broad-except
+        _log.exception(e)
+        return None

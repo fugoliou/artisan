@@ -558,6 +558,9 @@ class RenameDialog(QDialog):
         self._fill()
 
 
+queue_hook:Any = None   # set by artisanlib/fugo_schedule.py: called with the path of a curve to be scheduled
+
+
 class FileManagerDialog(QDialog):
 
     RECORD_COLUMNS: Final[tuple[str, ...]] = ('日期', '豆名', '批次', '入豆重量', '烘焙時間', '產區', '備註')
@@ -801,6 +804,9 @@ class FileManagerDialog(QDialog):
         self.b_delete = QPushButton('刪除')
         self.b_delete.setObjectName('danger')
         self.b_delete.clicked.connect(self.delete_selected)
+        self.b_queue = QPushButton('＋ 加入排程')
+        self.b_queue.setToolTip('排進今日排程的最後面')
+        self.b_queue.clicked.connect(self.queue_selected)
         actions = QGridLayout()
         actions.setSpacing(8)
         actions.addWidget(self.b_other, 0, 0)
@@ -817,6 +823,7 @@ class FileManagerDialog(QDialog):
         cl.addLayout(self.p_data)
         cl.addStretch(1)
         cl.addWidget(self.b_apply)
+        cl.addWidget(self.b_queue)
         cl.addLayout(actions)
 
         self.status = QLabel('')
@@ -1217,6 +1224,8 @@ class FileManagerDialog(QDialog):
         self.b_kind.setText('移到「烘焙紀錄」' if is_bg else '移到「背景曲線」')
         for b in (self.b_apply, self.b_other, self.b_rename):
             b.setEnabled(one is not None)
+        self.b_queue.setEnabled(bool(entries) and is_bg)
+        self.b_queue.setVisible(queue_hook is not None)
         for b in (self.b_fav, self.b_origin, self.b_kg, self.b_move, self.b_kind, self.b_delete):
             b.setEnabled(bool(entries))
         self.b_fav.setText('★ 取消常用' if entries and all(e.favourite for e in entries) else '☆ 設為常用')
@@ -1283,6 +1292,14 @@ class FileManagerDialog(QDialog):
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
             QMessageBox.warning(self, '設為背景', f'無法載入：{e}')
+
+    def queue_selected(self) -> None:
+        """Adds the selected background curves to the roast schedule (artisanlib/fugo_schedule.py)."""
+        entries = [e for e in self._selected_entries() if e.kind == BACKGROUND]
+        if entries and queue_hook is not None:
+            for e in entries:
+                queue_hook(e.path)
+            self.aw.sendmessage('已加入排程：' + '、'.join(e.name for e in entries))
 
     def secondary_action(self) -> None:
         """Opens the selected file as the current profile (Artisan asks to save unsaved data itself)."""

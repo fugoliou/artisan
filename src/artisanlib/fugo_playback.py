@@ -1027,6 +1027,7 @@ class PlaybackPanel(QDockWidget):
         self.c = PlaybackController(aw)
         self.setpoints = SetpointList(aw, self.c)
         self._slider_signature:tuple[tuple[int, str, int, int], ...]|None = None
+        self.suppress_setpoints:bool = False   # the bean parameters (fugo_schedule.py) are open in their place
         self._spins:dict[int, QSpinBox] = {}
         self.setObjectName('fugoPlaybackPanel')
         self.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
@@ -1068,6 +1069,7 @@ class PlaybackPanel(QDockWidget):
         layout.addWidget(self.sliders_box)
         layout.addWidget(self.setpoints, 1)
         layout.addStretch(0) # takes the room while there are no set points to list
+        self.body_layout = layout
         body.setMinimumWidth(340)
         self.setWidget(body)
 
@@ -1151,7 +1153,7 @@ class PlaybackPanel(QDockWidget):
                     spin.blockSignals(False)
             has_bg = self.c.has_background_events()
             self.by_temp.setVisible(has_bg and aw.qmc.replayType == 0)
-            self.setpoints.setVisible(has_bg)
+            self.setpoints.setVisible(has_bg and not self.suppress_setpoints)
             if has_bg:
                 self.setpoints.refresh()
             wrong = self.c.mismatched_types() if has_bg else []
@@ -1197,4 +1199,7 @@ def install_playback_panel(aw:'ApplicationWindow') -> PlaybackPanel:
     _panel = PlaybackPanel(aw)
     aw.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, _panel)
     move_readouts_above_chart(aw)
+    # the roast schedule, bean parameters and the end-of-roast strip
+    from artisanlib.fugo_schedule import install_schedule # pylint: disable=import-outside-toplevel
+    install_schedule(aw, _panel)
     return _panel

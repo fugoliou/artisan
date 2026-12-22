@@ -1,0 +1,136 @@
+# FUGO: tests of the roast director (first crack marking, end-of-roast rule, schedule in step, start values)
+
+import os
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from artisanlib.fugo_roastplan import FINISH, IDLE, RUNNING, WAIT_TIME, RoastPlan, bean_key
+from artisanlib.fugo_schedule import RoastDirector
+
+CURVE = '/x/衣索比亞_冰山美梨_5kg.alog'
+
+
+class FakeQmc:
+    def __init__(self) -> None:
+        self.flagstart = True
+        self.timeindex = [0, 0, 0, 0, 0, 0, 0, 0]
+        self.timex = [0.0]
+        self.temp2 = [150.0]
+        self.TPalarmtimeindex:Any = 3
+        self.backgroundpath = CURVE
+        self.fc_marks = 0
+    def sample(self, t:float, bt:float) -> None:
+        self.timex.append(t)
+        self.temp2.append(bt)
+    def mark1Cstart(self) -> None:
+        self.fc_marks += 1
+        self.timeindex[2] = len(self.timex) - 1
+    @staticmethod
+    def etypesf(n:int) -> str:
+        return ['風量', '滾筒', '風門', '火力', '--'][n]
+
+class FakeWindow:
+    def __init__(self) -> None:
+        self.qmc = FakeQmc()
+        self.messages:list[str] = []
+        self.eventslidermin = [0, 0, 0, 0]
+        self.eventslidermax = [100, 100, 100, 100]
+        self.calls:list[tuple[str, int, int]] = []
+    def sendmessage(self, text:str, **_kw:Any) -> None:
+        self.messages.append(text)
+    def moveslider(self, n:int, v:int, **_kw:Any) -> None:
+        self.calls.append(('move', n, v))
+    def sliderReleased(self, n:int, **_kw:Any) -> None:
+        self.calls.append(('release', n, 0))
+
+@pytest.fixture
+def director(tmp_path:Any) -> RoastDirector:
+    plan = RoastPlan(os.path.join(str(tmp_path), 'plan.json'))
+    d = RoastDirector.__new__(RoastDirector)   # without the Qt sound object
+    d.aw = FakeWindow() # type: ignore[assignment]
+    d.plan = plan
+    d.sound = SimpleNamespace(start=lambda: None, stop=lambda: None) # type: ignore[assignment]
+    d.state, d.left, d.silenced, d.preparing = IDLE, None, False, False
+    d._roasting = d._fc_auto_tried = d._finished = d._dropped = d._sounding = False # pylint: disable=protected-access
+    d._fc_auto_idx, d._fc_seen, d._wait_ticks = -1, 0, 0 # pylint: disable=protected-access
+    return d
+
+def test_first_crack_is_marked_at_the_temperature_of_the_bean(director:RoastDirector) -> None:
+    q:Any = director.aw.qmc
+    key = bean_key(CURVE)
+    director.plan.set_param(key, 'fc_temp', 198.0)
+    q.sample(500, 197.5)
+    director.tick()
+    assert q.fc_marks == 0
+    q.sample(505, 198.2)
+    director.tick()
+    assert q.fc_marks == 1 and director.plan.params(key)['fc_time'] == 505
+    assert director.plan.params(key)['fc_temp'] == 198.0        # marked automatically: the set temperature is kept
+    q.sample(510, 199.0)
+    director.tick()
+    assert q.fc_marks == 1
+
+def test_not_before_the_turning_point_and_not_if_switched_off(director:RoastDirector) -> None:
+    q:Any = director.aw.qmc
+    key = bean_key(CURVE)
+    director.plan.set_param(key, 'fc_temp', 100.0)
+    q.TPalarmtimeindex = None                                    # the bean is still cooling down after the charge
+    director.tick()
+    assert q.fc_marks == 0
+    q.TPalarmtimeindex = 3
+    director.plan.set_param(key, 'fc_auto', False)
+    director.tick()
+    assert q.fc_marks == 0
+
+def test_marking_first_crack_by_hand_corrects_the_bean(director:RoastDirector) -> None:
+    q:Any = director.aw.qmc
+    key = bean_key(CURVE)
+    director.plan.set_param(key, 'fc_temp', 198.0)
+    q.sample(480, 196.4)
+    q.mark1Cstart()                                              # the operator heard it earlier
+    director.tick()
+    assert director.plan.params(key)['fc_temp'] == 196.4 and director.plan.params(key)['fc_time'] == 480
+    q.sample(500, 198.5)
+    director.tick()
+    assert q.fc_marks == 1                                       # no second, automatic mark
+
+def test_end_rule_runs_from_first_crack_and_stays_finished(director:RoastDirector) -> None:
+    q:Any = director.aw.qmc
+    key = bean_key(CURVE)
+    for name, value in (('fc_temp', 198.0), ('end_temp', 204.0), ('dev_time', 90)):
+        director.plan.set_param(key, name, value)
+    director.tick()
+    assert director.state == IDLE
+    q.sample(500, 198.0)
+    director.tick()
+    q.sample(560, 202.0)
+    director.tick()
+    assert (director.state, director.left) == (RUNNING, 30)
+    q.sample(580, 204.3)
+    director.tick()
+    assert (director.state, director.left) == (WAIT_TIME, 10)
+    q.sample(590, 204.8)
+    director.tick()
+    assert director.state == FINISH and director.aw.messages[-1] == '到達結束條件：請下豆' # type: ignore[attr-defined]
+    q.sample(592, 203.0)
+    director.tick()
+    assert director.state == FINISH                              # it stays, whatever the temperature does
+
+def test_drop_finishes_the_scheduled_roast(director:RoastDirector) -> None:
+    q:Any = director.aw.qmc
+    director.plan.add(CURVE)
+    director.plan.start_next()
+    director.tick()
+    q.timeindex[6] = 1
+    director.tick()
+    director.tick()
+    assert director.plan.current() is None and director.plan.done_today() == 1 and director.state == IDLE
+
+def test_start_values_go_to_the_sliders_named_alike(director:RoastDirector) -> None:
+    key = bean_key(CURVE)
+    director.plan.set_start(key, '火力', 60)
+    director.plan.set_start(key, '滾筒', 155)                     # beyond the range of the slider
+    assert director.send_start_values() == '滾筒 100、火力 60'
+    assert director.aw.calls == [('move', 1, 100), ('release', 1, 0), ('move', 3, 60), ('release', 3, 0)] # type: ignore[attr-defined]
