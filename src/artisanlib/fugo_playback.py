@@ -110,6 +110,9 @@ def move_event_index(times:Sequence[float], idx:int, delta_seconds:float, lower:
     return new_idx if lower <= upper else idx
 
 
+saved_copy_hook:Any = None   # called with (source path, target path) after a copy of the background was saved
+
+
 class PlaybackController:
     """State and operations shared by the panel and the set point dialog."""
 
@@ -711,6 +714,11 @@ class PlaybackController:
             profile['etypes'] = [encodeLocalStrict(NAME_ALIASES.get(decodeLocalStrict(n), decodeLocalStrict(n))) for n in profile['etypes']]
         profile['roastUUID'] = uuid.uuid4().hex # a profile of its own
         serialize(target, profile)
+        if saved_copy_hook is not None:
+            try:
+                saved_copy_hook(str(qmc.backgroundpath), target)   # the parameters of the bean go along (fugo_schedule)
+            except Exception as e: # pylint: disable=broad-except
+                _log.exception(e)
         return target
 
     def watch_roast_end(self) -> None:

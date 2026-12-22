@@ -55,6 +55,7 @@ def director(tmp_path:Any) -> RoastDirector:
     d.state, d.left, d.silenced, d.preparing = IDLE, None, False, False
     d._roasting = d._fc_below = d._fc_auto_tried = d._finished = d._dropped = d._sounding = False # pylint: disable=protected-access
     d._fc_auto_idx, d._fc_seen, d._wait_ticks = -1, 0, 0 # pylint: disable=protected-access
+    d._adopted = set() # pylint: disable=protected-access
     return d
 
 def test_first_crack_is_marked_at_the_temperature_of_the_bean(director:RoastDirector) -> None:
@@ -148,3 +149,22 @@ def test_start_values_go_to_the_sliders_named_alike(director:RoastDirector) -> N
     director.plan.set_start(key, '滾筒', 155)                     # beyond the range of the slider
     assert director.send_start_values() == '滾筒 100、火力 60'
     assert director.aw.calls == [('move', 1, 100), ('release', 1, 0), ('move', 3, 60), ('release', 3, 0)] # type: ignore[attr-defined]
+
+def test_a_roast_record_takes_the_parameters_of_its_background(director:RoastDirector, tmp_path:Any) -> None:
+    from artisanlib.util import encodeLocalStrict, serialize
+    director.plan.set_param(bean_key(CURVE), 'fc_temp', 198.0)
+    record = os.path.join(str(tmp_path), '26-12-22_冰山美梨_#556.alog')
+    serialize(record, {'backgroundpath': encodeLocalStrict(CURVE)})
+    director.aw.qmc.backgroundpath = record # type: ignore[attr-defined]
+    key = director.current_key()
+    assert key == bean_key(record) != bean_key(CURVE)
+    assert director.plan.params(key)['fc_temp'] == 198.0
+    director.plan.set_param(key, 'fc_temp', 199.0)               # from here on its own
+    assert director.plan.params(bean_key(CURVE))['fc_temp'] == 198.0
+
+def test_a_saved_copy_takes_the_parameters_along(director:RoastDirector) -> None:
+    plan = director.plan
+    plan.set_param('a', 'end_temp', 204.0)
+    assert plan.inherit('b', 'a') and plan.params('b')['end_temp'] == 204.0
+    plan.set_param('a', 'end_temp', 205.0)
+    assert not plan.inherit('b', 'a') and plan.params('b')['end_temp'] == 204.0   # never overwrites

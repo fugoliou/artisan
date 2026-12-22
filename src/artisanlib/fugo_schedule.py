@@ -30,8 +30,8 @@ from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtWidgets import (QBoxLayout, QCheckBox, QDockWidget, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
     QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
-from artisanlib.util import getDataDirectory
-from artisanlib import fugo_files
+from artisanlib.util import decodeLocalStrict, deserialize, getDataDirectory
+from artisanlib import fugo_files, fugo_playback
 from artisanlib.fugo_disconnect import AlarmSound
 from artisanlib.fugo_playback import (CYAN_100, HAN_FONT, INK_MUTED, MONO_FONT, NAVY, PANEL_STYLE, PAPER, SUCCESS, WARNING, format_time,
     status_chip_style, step_button)
@@ -70,6 +70,7 @@ class RoastDirector:
         self._dropped:bool = False
         self._sounding:bool = False
         self._wait_ticks:int = 0
+        self._adopted:set[str] = set()
 
     # -- which bean ------------------------------------------------------------------------------
 
@@ -85,7 +86,32 @@ class RoastDirector:
 
     def current_key(self) -> str:
         path = self.current_path()
-        return bean_key(path) if path else ''
+        if not path:
+            return ''
+        self.adopt_params(path)
+        return bean_key(path)
+
+    def adopt_params(self, path:str) -> None:
+        """A curve without parameters of its own takes those of the curve it stems from: a roast record names the
+        background it was roasted with. Looked up once per file."""
+        key = bean_key(path)
+        if path in self._adopted or self.plan.has_params(key):
+            return
+        self._adopted.add(path)
+        try:
+            seen = {path}
+            source = path
+            for _ in range(5):   # the record of a record of ...
+                profile = deserialize(source) if os.path.isfile(source) else None
+                source = decodeLocalStrict(str(profile.get('backgroundpath', ''))) if profile else ''
+                if not source or source in seen:
+                    return
+                seen.add(source)
+                if self.plan.inherit(key, bean_key(source)):
+                    self.aw.sendmessage(f'這條曲線沿用「{bean_title(source)}」的參數')
+                    return
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
 
     # -- readings ----------------------------------------------------------------------------------
 
@@ -741,6 +767,10 @@ def install_schedule(aw:'ApplicationWindow', playback_panel:Any) -> SchedulePane
             plan.add(path)
             panel.refresh()
         fugo_files.queue_hook = add
+
+        def copied(source:str, target:str) -> None:
+            plan.inherit(bean_key(target), bean_key(source))
+        fugo_playback.saved_copy_hook = copied
 
         def tick() -> None:
             director.tick()

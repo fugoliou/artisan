@@ -132,10 +132,34 @@ class RoastPlan:
         result.update({k: v for k, v in stored.items() if k in DEFAULTS})
         return result
 
+    def _beans_on_disk(self) -> None:
+        """Takes over the beans another running Artisan stored meanwhile, so that saving here does not lose them."""
+        try:
+            if os.path.isfile(self.path):
+                with open(self.path, encoding='utf-8') as f:
+                    beans = json.load(f).get('beans', {})
+                for key, stored in beans.items():
+                    self.data['beans'].setdefault(key, stored)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
     def set_param(self, key:str, name:str, value:Any) -> None:
         if key and name in DEFAULTS:
+            self._beans_on_disk()
             self.data['beans'].setdefault(key, {})[name] = value
             self.save()
+
+    def has_params(self, key:str) -> bool:
+        return bool(self.data['beans'].get(key))
+
+    def inherit(self, key:str, source:str) -> bool:
+        """A curve saved under another name starts with the parameters of the curve it was made from."""
+        if key and source and key != source and not self.has_params(key) and self.has_params(source):
+            self._beans_on_disk()
+            self.data['beans'][key] = copy.deepcopy(self.data['beans'][source])
+            self.save()
+            return True
+        return False
 
     def set_start(self, key:str, event_name:str, value:int|None) -> None:
         if not key:
