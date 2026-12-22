@@ -34,8 +34,9 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboB
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from artisanlib.util import deserialize, getDataDirectory
+from artisanlib.fugo_beans import NO_REGION, build_name, group_key, regions as catalogue_regions, suggest_fields
 from artisanlib.fugo_fileindex import (BACKGROUND, INDEX_FILENAME, NO_KG, RECORD, UNTAGGED, FileIndex, curve_points, extract_meta,
-    format_seconds, kg_label, kg_sort_key, norm, suggest_origin)
+    format_seconds, kg_label, kg_sort_key, norm)
 
 if TYPE_CHECKING:
     from artisanlib.main import ApplicationWindow # pylint: disable=unused-import
@@ -126,7 +127,8 @@ def logo_label(name:str, height:int) -> QLabel:
 class Entry:
     path:str
     kind:str
-    origin:str
+    origin:str      # country
+    region:str
     kg:float|None
     favourite:bool
     meta:dict[str, Any] = field(default_factory=dict)
@@ -154,7 +156,7 @@ class Entry:
         return datetime.datetime.fromtimestamp(self.epoch).strftime('%Y-%m-%d %H:%M') if self.epoch > 0 else ''
 
     def matches(self, words:list[str]) -> bool:
-        hay = ' '.join([self.name, self.origin, str(self.meta.get('title', '')), str(self.meta.get('beans', '')),
+        hay = ' '.join([self.name, self.origin, self.region, str(self.meta.get('title', '')), str(self.meta.get('beans', '')),
             str(self.meta.get('batch', '')), str(self.meta.get('notes', ''))]).lower()
         return all(w in hay for w in words)
 
@@ -223,7 +225,7 @@ class OriginsDialog(QDialog):
     def __init__(self, parent:QWidget, index:FileIndex) -> None:
         super().__init__(parent)
         self.index = index
-        self.setWindowTitle('管理產區')
+        self.setWindowTitle('國家順序')
         self.setStyleSheet(STYLE)
         self.resize(360, 460)
         self.list = QListWidget()
@@ -249,7 +251,7 @@ class OriginsDialog(QDialog):
         body.addWidget(self.list, 1)
         body.addLayout(side)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel('產區按鈕的順序就是這裡的順序。'))
+        layout.addWidget(QLabel('國家按鈕的順序就是這裡的順序。'))
         layout.addLayout(body, 1)
         layout.addWidget(close)
         self._fill()
@@ -265,7 +267,7 @@ class OriginsDialog(QDialog):
         return item.text() if item is not None else None
 
     def _add(self) -> None:
-        text, ok = QInputDialog.getText(self, '新增產區', '產區名稱')
+        text, ok = QInputDialog.getText(self, '新增國家', '國家名稱')
         if ok and text.strip():
             self.index.add_origin(text.strip())
             self._fill(text.strip())
@@ -278,7 +280,7 @@ class OriginsDialog(QDialog):
 
     def _remove(self) -> None:
         origin = self._current()
-        if origin and QMessageBox.question(self, '移除產區', f'移除「{origin}」？\n標成這個產區的檔案會變回未分類，檔案本身不會刪除。') \
+        if origin and QMessageBox.question(self, '移除國家', f'移除「{origin}」？\n手動標成這個國家的檔案會變回未分類，檔案本身不會刪除。') \
                 == QMessageBox.StandardButton.Yes:
             self.index.remove_origin(origin)
             self._fill()
@@ -374,10 +376,193 @@ class AutosaveDialog(QDialog):
         self.accept()
 
 
+class RenameDialog(QDialog):
+    """Proposes file names of the scheme 國家_產區_豆名_公斤kg[_版本] for the background curves.
+    Every field can be corrected; nothing is renamed before 套用 is pressed, and the last run can be undone."""
+
+    COLUMNS: Final[tuple[str, ...]] = ('改', '目前檔名', '國家', '產區', '豆名', '公斤', '版本', '新檔名')
+
+    def __init__(self, parent:QWidget, index:FileIndex, entries:list['Entry']) -> None:
+        super().__init__(parent)
+        self.index = index
+        self.entries = entries
+        self.renamed:list[tuple[str, str]] = []
+        self._filling = False
+        self.setWindowTitle('整理檔名')
+        self.setStyleSheet(STYLE)
+        self.resize(1240, 720)
+        intro = QLabel('檔名規則：<b>國家_產區_豆名_公斤kg</b>，改過設定點的版本後面再加批次（例如 _#556）。'
+            '下面是依豆單建議的結果，每一格都可以直接改；國家、豆名、公斤三格都有填才會改名。')
+        intro.setWordWrap(True)
+        intro.setTextFormat(Qt.TextFormat.RichText)
+        self.all_files = QCheckBox('也列出已經符合規則的檔案')
+        self.all_files.toggled.connect(lambda _on=False: self._fill())
+        self.table = QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(list(self.COLUMNS))
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        vh = self.table.verticalHeader()
+        if vh is not None:
+            vh.setVisible(False)
+            vh.setDefaultSectionSize(36)
+        hh = self.table.horizontalHeader()
+        if hh is not None:
+            hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            hh.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+            hh.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
+        self.table.itemChanged.connect(self._item_changed)
+        self.summary = QLabel('')
+        self.summary.setStyleSheet(f'color: {INK_MUTED}; font-size: 12px;')
+        self.undo = QPushButton('還原上一次改名')
+        self.undo.clicked.connect(self._undo)
+        apply = QPushButton('套用改名')
+        apply.setObjectName('primary')
+        apply.clicked.connect(self._apply)
+        close = QPushButton('關閉')
+        close.clicked.connect(self.accept)
+        foot = QHBoxLayout()
+        foot.addWidget(self.summary, 1)
+        foot.addWidget(self.undo)
+        foot.addWidget(close)
+        foot.addWidget(apply)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(10)
+        layout.addWidget(intro)
+        layout.addWidget(self.all_files)
+        layout.addWidget(self.table, 1)
+        layout.addLayout(foot)
+        self._fill()
+
+    def _fill(self) -> None:
+        self._filling = True
+        rows:list[tuple[Entry, dict[str, object]]] = []
+        for e in sorted(self.entries, key=lambda x: group_key(x.name)):
+            fields = suggest_fields(e.name, e.kg, str(e.meta.get('title', '')), str(e.meta.get('beans', '')))
+            tags = self.index.tags(e.path)
+            if tags.get('origin'):
+                fields['country'] = tags['origin']
+            if tags.get('region'):
+                fields['region'] = tags['region']
+            proposed = build_name(str(fields['country']), str(fields['region']), str(fields['bean']),
+                fields['kg'] if isinstance(fields['kg'], (int, float)) else None, str(fields['version']))
+            if proposed != e.name or self.all_files.isChecked():
+                rows.append((e, fields))
+        self.table.setRowCount(len(rows))
+        for r, (e, fields) in enumerate(rows):
+            check = QTableWidgetItem('')
+            check.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+            check.setCheckState(Qt.CheckState.Checked)
+            check.setData(Qt.ItemDataRole.UserRole, e.path)
+            self.table.setItem(r, 0, check)
+            old = QTableWidgetItem(e.name)
+            old.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.table.setItem(r, 1, old)
+            kg = fields['kg']
+            for c, text in ((2, str(fields['country'])), (3, str(fields['region'])), (4, str(fields['bean'])),
+                    (5, f'{kg:g}' if isinstance(kg, (int, float)) else ''), (6, str(fields['version']))):
+                self.table.setItem(r, c, QTableWidgetItem(text))
+            new = QTableWidgetItem('')
+            new.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.table.setItem(r, 7, new)
+        self._filling = False
+        for r in range(self.table.rowCount()):
+            self._update_row(r)
+        self._update_summary()
+
+    def _text(self, row:int, col:int) -> str:
+        item = self.table.item(row, col)
+        return item.text().strip() if item is not None else ''
+
+    def new_name(self, row:int) -> str:
+        try:
+            kg:float|None = float(self._text(row, 5).lower().replace('kg', ''))
+        except ValueError:
+            kg = None
+        return build_name(self._text(row, 2), self._text(row, 3), self._text(row, 4), kg, self._text(row, 6))
+
+    def _update_row(self, row:int) -> None:
+        self._filling = True
+        name = self.new_name(row)
+        target = self.table.item(row, 7)
+        check = self.table.item(row, 0)
+        if target is not None and check is not None:
+            same = name == self._text(row, 1)
+            target.setText(name if name else '（國家、豆名、公斤要填）')
+            target.setForeground(QColor(INK_MUTED if (not name or same) else NAVY))
+            for c in (2, 4, 5):
+                item = self.table.item(row, c)
+                if item is not None:
+                    item.setBackground(QColor('#FBE9E9' if not item.text().strip() else '#FFFFFF' if row % 2 == 0 else SUNKEN))
+        self._filling = False
+
+    def _item_changed(self, item:QTableWidgetItem) -> None:
+        if not self._filling:
+            if item.column() in (2, 3, 4, 5, 6):
+                self._update_row(item.row())
+            self._update_summary()
+
+    def pairs(self) -> list[tuple[str, str]]:
+        """(path, new name) of the rows ticked, complete and really changing the name."""
+        result:list[tuple[str, str]] = []
+        for r in range(self.table.rowCount()):
+            check = self.table.item(r, 0)
+            name = self.new_name(r)
+            if check is not None and check.checkState() == Qt.CheckState.Checked and name and name != self._text(r, 1):
+                result.append((str(check.data(Qt.ItemDataRole.UserRole)), name))
+        return result
+
+    def _update_summary(self) -> None:
+        self.summary.setText(f'列出 {self.table.rowCount()} 個檔案，其中 {len(self.pairs())} 個會改名。紅底的格子還沒填。')
+        self.undo.setEnabled(bool(self.index.last_rename()))
+
+    def _apply(self) -> None:
+        pairs = self.pairs()
+        if not pairs:
+            QMessageBox.information(self, '整理檔名', '沒有要改名的檔案。')
+            return
+        if QMessageBox.question(self, '整理檔名', f'要把 {len(pairs)} 個檔案改成新的檔名嗎？\n改完可以按「還原上一次改名」改回來。') \
+                != QMessageBox.StandardButton.Yes:
+            return
+        # country and region are kept as tags too, so they survive whatever the file is called later
+        fields = {str(self.table.item(r, 0).data(Qt.ItemDataRole.UserRole)): (self._text(r, 2), self._text(r, 3)) # type: ignore[union-attr]
+            for r in range(self.table.rowCount())}
+        done, errors = self.index.rename_batch(pairs)
+        for old, new in done:
+            country, region = fields.get(old, ('', ''))
+            self.index.set_origin(new, country or None)
+            self.index.set_region(new, region or None)
+            for e in self.entries:
+                if e.path == old:
+                    e.path = new
+        self.index.save()
+        self.renamed.extend(done)
+        if errors:
+            QMessageBox.warning(self, '整理檔名', '這些檔案沒有改名：\n' + '\n'.join(errors))
+        self._fill()
+
+    def _undo(self) -> None:
+        batch = self.index.last_rename()
+        if not batch or QMessageBox.question(self, '還原上一次改名', f'把上一次改名的 {len(batch)} 個檔案改回原本的檔名？') \
+                != QMessageBox.StandardButton.Yes:
+            return
+        done, errors = self.index.undo_last_rename()
+        for new, old in done:
+            for e in self.entries:
+                if e.path == new:
+                    e.path = old
+        self.index.save()
+        self.renamed.extend(done)
+        if errors:
+            QMessageBox.warning(self, '還原上一次改名', '這些檔案沒有還原：\n' + '\n'.join(errors))
+        self._fill()
+
+
 class FileManagerDialog(QDialog):
 
     RECORD_COLUMNS: Final[tuple[str, ...]] = ('日期', '豆名', '批次', '入豆重量', '烘焙時間', '產區', '備註')
-    BACKGROUND_COLUMNS: Final[tuple[str, ...]] = ('名稱', '產區', '公斤數', '烘焙時間', '日期', '常用')
+    BACKGROUND_COLUMNS: Final[tuple[str, ...]] = ('名稱', '國家', '產區', '公斤數', '烘焙時間', '日期', '常用')
 
     def __init__(self, aw:'ApplicationWindow') -> None:
         super().__init__(aw)
@@ -387,9 +572,11 @@ class FileManagerDialog(QDialog):
         self.entries:list[Entry] = []
         self.kind:str = BACKGROUND
         self.mode:str = 'list' if self.index.data.get('mode') == 'list' else 'pos'
-        self.pos_origin:str|None = None      # POS drill down
+        self.pos_origin:str|None = None      # POS drill down: country, region, kg
+        self.pos_region:str|None = None
         self.pos_kg:str|None = None
         self.list_origins:set[str] = set()   # list quick buttons
+        self.list_regions:set[str] = set()
         self.list_kgs:set[str] = set()
         self.sort_column:int|None = None     # None: the order set by hand
         self.sort_descending:bool = False
@@ -467,9 +654,10 @@ class FileManagerDialog(QDialog):
         self.fav_only.setObjectName('chip')
         self.fav_only.setCheckable(True)
         self.fav_only.toggled.connect(lambda _c=False: self.refresh())
-        suggest = QPushButton('依檔名建議產區')
-        suggest.clicked.connect(self.suggest_origins)
-        origins = QPushButton('管理產區')
+        suggest = QPushButton('整理檔名')
+        suggest.setToolTip('依豆單建議國家、產區，並把檔名改成 國家_產區_豆名_公斤kg')
+        suggest.clicked.connect(self.tidy_names)
+        origins = QPushButton('國家順序')
         origins.clicked.connect(self.manage_origins)
         autosave = QPushButton('自動存檔命名')
         autosave.clicked.connect(self.autosave_naming)
@@ -519,6 +707,8 @@ class FileManagerDialog(QDialog):
         # list page: quick buttons and a table
         self.origin_chips = QHBoxLayout()
         self.origin_chips.setSpacing(6)
+        self.region_chips = QHBoxLayout()
+        self.region_chips.setSpacing(6)
         self.kg_chips = QHBoxLayout()
         self.kg_chips.setSpacing(6)
         self.table = QTableWidget(0, 1)
@@ -555,6 +745,7 @@ class FileManagerDialog(QDialog):
         ll = QVBoxLayout(list_page)
         ll.setContentsMargins(0, 0, 0, 0)
         ll.addLayout(self.origin_chips)
+        ll.addLayout(self.region_chips)
         ll.addLayout(self.kg_chips)
         ll.addWidget(self.table, 1)
         ll.addLayout(list_foot)
@@ -597,7 +788,7 @@ class FileManagerDialog(QDialog):
         self.b_other.clicked.connect(self.secondary_action)
         self.b_fav = QPushButton('☆ 設為常用')
         self.b_fav.clicked.connect(self.toggle_favourite)
-        self.b_origin = QPushButton('標產區')
+        self.b_origin = QPushButton('標國家／產區')
         self.b_origin.clicked.connect(self.tag_origin)
         self.b_kg = QPushButton('設公斤數')
         self.b_kg.clicked.connect(self.tag_kg)
@@ -686,12 +877,22 @@ class FileManagerDialog(QDialog):
                 self.index.store_meta(path, {})
         for path in paths:
             meta = self.index.cached_meta(path) or {}
-            entries.append(Entry(path, self.index.kind(path), self.index.origin(path), self.index.kg(path, meta),
-                self.index.favourite(path), meta))
+            entry = Entry(path, self.index.kind(path), '', '', self.index.kg(path, meta), self.index.favourite(path), meta)
+            entry.origin, entry.region = self._place(entry)
+            entries.append(entry)
         self.entries = entries
         if todo:
             self.index.save()
         self.refresh()
+
+    def _place(self, e:Entry) -> tuple[str, str]:
+        """Country and region of a file. Roast records nobody tagged are placed by the bean list from their title."""
+        origin, region = self.index.origin(e.path), self.index.region(e.path)
+        if origin == UNTAGGED and e.kind == RECORD:
+            fields = suggest_fields(str(e.meta.get('title', '')) or e.name, None, str(e.meta.get('beans', '')))
+            if fields['country']:
+                origin, region = str(fields['country']), str(fields['region']) or NO_REGION
+        return origin, region
 
     def _entry(self, path:str) -> Entry|None:
         for e in self.entries:
@@ -710,7 +911,8 @@ class FileManagerDialog(QDialog):
             end = datetime.datetime.combine(self.date_to.date().toPyDate(), datetime.time.max).timestamp()
             result = [e for e in result if start <= e.epoch <= end]
         # default order: backgrounds by name, records newest first; then the order set by hand
-        result.sort(key=(lambda e: e.name.lower()) if self.kind == BACKGROUND else (lambda e: -e.epoch))
+        # (the versions of one bean stay together, its standard curve first)
+        result.sort(key=(lambda e: group_key(e.name)) if self.kind == BACKGROUND else (lambda e: -e.epoch))
         by_path = {e.path: e for e in result}
         return [by_path[p] for p in self.index.ordered(self.kind, [e.path for e in result])]
 
@@ -724,6 +926,16 @@ class FileManagerDialog(QDialog):
         return ordered
 
     @staticmethod
+    def region_buttons(entries:list[Entry]) -> list[str]:
+        """Regions in the order of the bean list; others follow, 未分區 is last."""
+        present = {e.region for e in entries}
+        ordered = [r for r in catalogue_regions() if r in present and r != NO_REGION]
+        ordered += sorted(r for r in present if r not in ordered and r != NO_REGION)
+        if NO_REGION in present:
+            ordered.append(NO_REGION)
+        return ordered
+
+    @staticmethod
     def kg_buttons(entries:list[Entry]) -> list[str]:
         groups = {e.kg_group for e in entries}
         return sorted(groups - {NO_KG}, key=kg_sort_key) + ([NO_KG] if NO_KG in groups else [])
@@ -734,8 +946,9 @@ class FileManagerDialog(QDialog):
         self.kind = kind
         self.tab_bg.setChecked(kind == BACKGROUND)
         self.tab_rec.setChecked(kind == RECORD)
-        self.pos_origin = self.pos_kg = None
+        self.pos_origin = self.pos_region = self.pos_kg = None
         self.list_origins.clear()
+        self.list_regions.clear()
         self.list_kgs.clear()
         self.sort_column = None
         self.selected = []
@@ -778,15 +991,17 @@ class FileManagerDialog(QDialog):
                 widget.setParent(None)
                 widget.deleteLater()
 
-    def _crumb(self, text:str, enabled:bool, target:tuple[str|None, str|None]) -> None:
+    def _crumb(self, text:str, enabled:bool, target:tuple[str|None, str|None, str|None]) -> None:
+        if self.crumbs.count():
+            self.crumbs.addWidget(QLabel('›'))
         b = QPushButton(text)
         b.setObjectName('crumb')
         b.setEnabled(enabled)
-        b.clicked.connect(lambda _=False, t=target: self._go(t[0], t[1]))
+        b.clicked.connect(lambda _=False, t=target: self._go(t[0], t[1], t[2]))
         self.crumbs.addWidget(b)
 
-    def _go(self, origin:str|None, kg:str|None) -> None:
-        self.pos_origin, self.pos_kg = origin, kg
+    def _go(self, origin:str|None, region:str|None = None, kg:str|None = None) -> None:
+        self.pos_origin, self.pos_region, self.pos_kg = origin, region, kg
         self.selected = []
         self.refresh()
 
@@ -797,98 +1012,94 @@ class FileManagerDialog(QDialog):
         return b
 
     def _refresh_pos(self, base:list[Entry]) -> None:
+        """Large buttons: country -> region -> kg -> files. A level with a single choice is skipped."""
         self._clear(self.crumbs)
         self._clear(self.tile_grid)
         self._tiles = {}
         searching = bool(self.search.text().strip()) or self.fav_only.isChecked() or self.date_on.isChecked()
-        level_files = False
+        choices:list[tuple[str, str, tuple[str|None, str|None, str|None]]] = []   # buttons of a level: text, sub text, target
+        files:list[Entry]|None = None
         if searching:
-            # a search shows its hits directly, whatever the level
-            self._crumb('搜尋結果', False, (None, None))
-            self._shown = base
-            level_files = True
+            self._crumb('搜尋結果', False, (None, None, None))   # a search shows its hits directly, whatever the level
+            files = base
         elif self.pos_origin is None:
-            self._crumb('選產區', False, (None, None))
-            self._shown = []
-            tiles:list[tuple[str, str, tuple[str|None, str|None]]] = []
+            self._crumb('選國家', False, (None, None, None))
             favourites = [e for e in base if e.favourite]
             if favourites:
-                tiles.append((FAVOURITES, f'{len(favourites)} 個', (FAVOURITES, None)))
+                choices.append((FAVOURITES, f'{len(favourites)} 個', (FAVOURITES, None, None)))
             for origin in self.origin_buttons(base):
-                tiles.append((origin, f'{sum(1 for e in base if e.origin == origin)} 個', (origin, None)))
-            for k, (text, sub, target) in enumerate(tiles):
-                tile = self._tile(text, sub)
-                tile.clicked.connect(lambda _=False, t=target: self._go(t[0], t[1]))
-                self.tile_grid.addWidget(tile, k // 4, k % 4)
+                choices.append((origin, f'{sum(1 for e in base if e.origin == origin)} 個', (origin, None, None)))
         elif self.pos_origin == FAVOURITES:
-            self._crumb('選產區', True, (None, None))
-            self.crumbs.addWidget(QLabel('›'))
-            self._crumb(FAVOURITES, False, (FAVOURITES, None))
-            self._shown = [e for e in base if e.favourite]
-            level_files = True
-        elif self.pos_kg is None:
-            in_origin = [e for e in base if e.origin == self.pos_origin]
-            groups = self.kg_buttons(in_origin)
-            if len(groups) == 1:
-                self.pos_kg = groups[0]   # only one weight: go straight to the files
-                self._refresh_pos(base)
-                return
-            self._crumb('選產區', True, (None, None))
-            self.crumbs.addWidget(QLabel('›'))
-            self._crumb(self.pos_origin, False, (self.pos_origin, None))
-            self._shown = []
-            for k, group in enumerate(groups):
-                tile = self._tile(group, f'{sum(1 for e in in_origin if e.kg_group == group)} 個', 160, 110)
-                tile.clicked.connect(lambda _=False, g=group: self._go(self.pos_origin, g))
-                self.tile_grid.addWidget(tile, k // 5, k % 5)
+            self._crumb('選國家', True, (None, None, None))
+            self._crumb(FAVOURITES, False, (FAVOURITES, None, None))
+            files = [e for e in base if e.favourite]
         else:
-            self._crumb('選產區', True, (None, None))
-            self.crumbs.addWidget(QLabel('›'))
-            self._crumb(self.pos_origin, True, (self.pos_origin, None))
-            self.crumbs.addWidget(QLabel('›'))
-            self._crumb(self.pos_kg, False, (self.pos_origin, self.pos_kg))
-            self._shown = [e for e in base if e.origin == self.pos_origin and e.kg_group == self.pos_kg]
-            level_files = True
+            in_origin = [e for e in base if e.origin == self.pos_origin]
+            region_choices = self.region_buttons(in_origin)
+            region = self.pos_region if self.pos_region is not None else (region_choices[0] if len(region_choices) == 1 else None)
+            in_region = [e for e in in_origin if e.region == region]
+            kg_choices = self.kg_buttons(in_region)
+            kg = None if region is None else (self.pos_kg if self.pos_kg is not None else (kg_choices[0] if len(kg_choices) == 1 else None))
+            self._crumb('選國家', True, (None, None, None))
+            self._crumb(self.pos_origin, region is not None and len(region_choices) > 1, (self.pos_origin, None, None))
+            if region is None:
+                for r in region_choices:
+                    choices.append((r, f'{sum(1 for e in in_origin if e.region == r)} 個', (self.pos_origin, r, None)))
+            else:
+                if len(region_choices) > 1 or region != NO_REGION:
+                    self._crumb(region, kg is not None and len(kg_choices) > 1, (self.pos_origin, region, None))
+                if kg is None:
+                    for g in kg_choices:
+                        choices.append((g, f'{sum(1 for e in in_region if e.kg_group == g)} 個', (self.pos_origin, region, g)))
+                else:
+                    self._crumb(kg, False, (self.pos_origin, region, kg))
+                    files = [e for e in in_region if e.kg_group == kg]
         self.crumbs.addStretch(1)
-        if level_files:
-            for k, e in enumerate(self._shown):
+        if files is None:
+            self._shown = []
+            for k, (text, sub, target) in enumerate(choices):
+                tile = self._tile(text, sub)
+                tile.clicked.connect(lambda _=False, t=target: self._go(t[0], t[1], t[2]))
+                self.tile_grid.addWidget(tile, k // 4, k % 4)
+            if not choices:
+                self.tile_grid.addWidget(QLabel('沒有檔案。請按「資料夾」加入存放 .alog 的資料夾。'), 0, 0)
+        else:
+            self._shown = files
+            for k, e in enumerate(files):
                 sub = ' ・ '.join(x for x in ((e.kg_group if e.kg is not None else ''), e.date_text[:10] if self.kind == RECORD else
                     format_seconds(e.meta.get('drop_time'))) if x and x != '--:--')
-                tile = self._tile(('★ ' if e.favourite else '') + e.name, sub, 250, 96)
+                tile = self._tile(('★ ' if e.favourite else '') + e.name.replace('_', ' '), sub, 250, 96)
                 tile.setCheckable(True)
                 tile.setChecked(e.path in self.selected)
-                tile.setStyleSheet('font-size: 16px;')
+                tile.setStyleSheet('font-size: 15px;')
+                tile.setToolTip(e.name)
                 tile.clicked.connect(lambda _=False, p=e.path: self._select([p]))
                 self.tile_grid.addWidget(tile, k // 3, k % 3)
                 self._tiles[e.path] = tile
-            if not self._shown:
+            if not files:
                 self.tile_grid.addWidget(QLabel('沒有符合的檔案'), 0, 0)
-        self.pos_hint.setText('點檔案看預覽，再按右邊的按鈕。選一個檔案後可用「往前排／往後排」調整順序。' if level_files else '點一下往下一層。')
+        self.pos_hint.setText('點檔案看預覽，再按右邊的按鈕。選一個檔案後可用「往前排／往後排」調整順序。' if files is not None else '點一下往下一層。')
         self._update_move_buttons()
 
     def _refresh_list(self, base:list[Entry]) -> None:
-        # quick buttons
-        self._clear(self.origin_chips)
-        self._clear(self.kg_chips)
-        self.origin_chips.addWidget(QLabel('產區'))
-        for origin in self.origin_buttons(base):
-            chip = QPushButton(origin)
-            chip.setObjectName('chip')
-            chip.setCheckable(True)
-            chip.setChecked(origin in self.list_origins)
-            chip.toggled.connect(lambda on, o=origin: self._chip(self.list_origins, o, on))
-            self.origin_chips.addWidget(chip)
-        self.origin_chips.addStretch(1)
-        in_origin = [e for e in base if not self.list_origins or e.origin in self.list_origins]
-        self.kg_chips.addWidget(QLabel('公斤'))
-        for group in self.kg_buttons(in_origin):
-            chip = QPushButton(group)
-            chip.setObjectName('chip')
-            chip.setCheckable(True)
-            chip.setChecked(group in self.list_kgs)
-            chip.toggled.connect(lambda on, g=group: self._chip(self.list_kgs, g, on))
-            self.kg_chips.addWidget(chip)
-        self.kg_chips.addStretch(1)
+        # quick buttons: country, region, kg (each row can hold several choices)
+        def chips(layout:Any, caption:str, values:list[str], chosen:set[str]) -> None:
+            self._clear(layout)
+            layout.addWidget(QLabel(caption))
+            chosen &= set(values)
+            for value in values:
+                chip = QPushButton(value)
+                chip.setObjectName('chip')
+                chip.setCheckable(True)
+                chip.setChecked(value in chosen)
+                chip.toggled.connect(lambda on, v=value, group=chosen: self._chip(group, v, on))
+                layout.addWidget(chip)
+            layout.addStretch(1)
+        chips(self.origin_chips, '國家', self.origin_buttons(base), self.list_origins)
+        in_country = [e for e in base if not self.list_origins or e.origin in self.list_origins]
+        chips(self.region_chips, '產區', self.region_buttons(in_country), self.list_regions)
+        in_origin = [e for e in in_country if not self.list_regions or e.region in self.list_regions]
+        chips(self.kg_chips, '公斤', self.kg_buttons(in_origin), self.list_kgs)
         shown = [e for e in in_origin if not self.list_kgs or e.kg_group in self.list_kgs]
         columns = self.BACKGROUND_COLUMNS if self.kind == BACKGROUND else self.RECORD_COLUMNS
         rows = [(e, self._row(e)) for e in shown]
@@ -927,12 +1138,13 @@ class FileManagerDialog(QDialog):
         duration = e.meta.get('drop_time')
         kg_text = '' if e.kg is None else f'{e.kg:g} kg'
         if self.kind == BACKGROUND:
-            return [(e.name, e.name.lower()), (e.origin, e.origin), (e.kg_group, kg_sort_key(e.kg_group)),
+            return [(e.name, e.name.lower()), (e.origin, e.origin), (e.region, e.region), (e.kg_group, kg_sort_key(e.kg_group)),
                 (format_seconds(duration), duration or 0), (e.date_text[:10], e.epoch), ('★' if e.favourite else '', not e.favourite)]
         title = str(e.meta.get('title') or e.name)
         batch = str(e.meta.get('batch', ''))
         return [(e.date_text, e.epoch), (title, title.lower()), (batch, batch), (kg_text, e.kg or 0),
-            (format_seconds(duration), duration or 0), (e.origin, e.origin), (str(e.meta.get('notes', '')), str(e.meta.get('notes', '')))]
+            (format_seconds(duration), duration or 0), (f'{e.origin} {e.region}', f'{e.origin} {e.region}'),
+            (str(e.meta.get('notes', '')), str(e.meta.get('notes', '')))]
 
     def _chip(self, group:set[str], value:str, on:bool) -> None:
         if on:
@@ -998,7 +1210,7 @@ class FileManagerDialog(QDialog):
         meta = one.meta
         unit = '°' + str(meta.get('unit', 'C'))
         self.p_name.setText(('★ ' if one.favourite else '') + one.name)
-        sub = [one.origin, one.kg_group, one.date_text]
+        sub = [one.origin, one.region, one.kg_group, one.date_text]
         if meta.get('batch'):
             sub.insert(0, str(meta['batch']))
         if meta.get('beans'):
@@ -1030,7 +1242,7 @@ class FileManagerDialog(QDialog):
             self.selected = keep
         for e in self.entries:
             e.kind = self.index.kind(e.path)
-            e.origin = self.index.origin(e.path)
+            e.origin, e.region = self._place(e)
             e.kg = self.index.kg(e.path, e.meta)
             e.favourite = self.index.favourite(e.path)
         self.refresh()
@@ -1075,18 +1287,32 @@ class FileManagerDialog(QDialog):
         self._changed()
 
     def tag_origin(self) -> None:
+        """Sets country and region of the selected files (kept in the index, the files are not touched)."""
         entries = self._selected_entries()
         if not entries:
             return
+        proposal = suggest_fields(entries[0].name, entries[0].kg, str(entries[0].meta.get('title', '')), str(entries[0].meta.get('beans', '')))
         choices = self.index.origins() + [UNTAGGED]
-        current = entries[0].origin if entries[0].origin in choices else (suggest_origin(entries[0].name) or UNTAGGED)
+        current = entries[0].origin if entries[0].origin != UNTAGGED else (str(proposal['country']) or UNTAGGED)
         if current not in choices:
             choices.insert(0, current)
-        origin, ok = QInputDialog.getItem(self, '標產區', f'{len(entries)} 個檔案的產區（可直接打新的產區）', choices, choices.index(current), True)
-        if ok:
-            for e in entries:
-                self.index.set_origin(e.path, origin.strip() or None)
-            self._changed()
+        origin, ok = QInputDialog.getItem(self, '標國家', f'{len(entries)} 個檔案的國家（可直接打新的）', choices, choices.index(current), True)
+        if not ok:
+            return
+        origin = origin.strip()
+        region_choices = [r for r in catalogue_regions(origin) if r != NO_REGION] + \
+            sorted({e.region for e in self.entries if e.origin == origin and e.region != NO_REGION} - set(catalogue_regions(origin))) + [NO_REGION]
+        current_region = entries[0].region if entries[0].region != NO_REGION else (str(proposal['region']) or NO_REGION)
+        if current_region not in region_choices:
+            current_region = NO_REGION
+        region, ok = QInputDialog.getItem(self, '標產區', f'{origin} 的產區（可直接打新的）', region_choices,
+            region_choices.index(current_region), True)
+        if not ok:
+            return
+        for e in entries:
+            self.index.set_origin(e.path, origin or None)
+            self.index.set_region(e.path, region.strip() or None)
+        self._changed()
 
     def tag_kg(self) -> None:
         entries = self._selected_entries()
@@ -1181,19 +1407,14 @@ class FileManagerDialog(QDialog):
         self.selected = []
         self.rescan()
 
-    def suggest_origins(self) -> None:
-        """Proposes an origin for untagged files from keywords in file name, title and beans."""
-        proposals = [(e, o) for e in self.entries if e.origin == UNTAGGED
-            for o in [suggest_origin(e.name, str(e.meta.get('title', '')), str(e.meta.get('beans', '')))] if o]
-        if not proposals:
-            QMessageBox.information(self, '依檔名建議產區', '未分類的檔案裡找不到看得出產區的關鍵字。')
-            return
-        lines = [f'{e.name}　→　{o}' for e, o in proposals[:14]] + (['…'] if len(proposals) > 14 else [])
-        if QMessageBox.question(self, '依檔名建議產區', f'要替 {len(proposals)} 個未分類的檔案標上產區嗎？\n\n' + '\n'.join(lines)) \
-                == QMessageBox.StandardButton.Yes:
-            for e, o in proposals:
-                self.index.set_origin(e.path, o)
-            self._changed()
+    def tidy_names(self) -> None:
+        dialog = RenameDialog(self, self.index, [e for e in self.entries if e.kind == BACKGROUND])
+        dialog.exec()
+        if dialog.renamed:
+            for old, new in dialog.renamed:
+                self._follow_background(old, new)
+            self.selected = []
+            self.rescan()
 
     def manage_origins(self) -> None:
         OriginsDialog(self, self.index).exec()

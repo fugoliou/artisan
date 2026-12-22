@@ -24,6 +24,8 @@ import re
 import shutil
 from typing import Any, Final
 
+from artisanlib.fugo_beans import NO_REGION, countries, match_beans, match_place, parse_name
+
 _log: Final[logging.Logger] = logging.getLogger(__name__)
 
 INDEX_FILENAME: Final[str] = 'fugo_file_index.json'
@@ -32,25 +34,6 @@ NO_KG: Final[str] = '未設定'        # kg group of files without any weight in
 BACKGROUND: Final[str] = 'background'
 RECORD: Final[str] = 'record'
 MAX_DEPTH: Final[int] = 3          # sub folder levels scanned below a registered folder
-
-# keywords (lower case) suggesting an origin from a file name, title or bean description
-ORIGIN_KEYWORDS: Final[dict[str, tuple[str, ...]]] = {
-    '衣索比亞': ('衣索比亞', '衣索匹亞', '耶加', '西達摩', '古吉', '谷吉', 'ethiopia', 'yirgacheffe', 'sidamo', 'guji'),
-    '肯亞': ('肯亞', 'kenya'),
-    '瓜地馬拉': ('瓜地馬拉', '安提瓜', '薇薇特南果', 'guatemala', 'antigua', 'huehuetenango'),
-    '巴拿馬': ('巴拿馬', 'panama', '翡翠莊園', 'boquete'),
-    '哥倫比亞': ('哥倫比亞', 'colombia', '薇拉', 'huila'),
-    '哥斯大黎加': ('哥斯大黎加', 'costa rica', 'costarica', '塔拉珠'),
-    '巴西': ('巴西', 'brazil', 'brasil'),
-    '宏都拉斯': ('宏都拉斯', 'honduras'),
-    '薩爾瓦多': ('薩爾瓦多', 'salvador'),
-    '尼加拉瓜': ('尼加拉瓜', 'nicaragua'),
-    '秘魯': ('秘魯', 'peru'),
-    '印尼': ('印尼', '曼特寧', '蘇門答臘', 'indonesia', 'mandheling', 'sumatra'),
-    '盧安達': ('盧安達', 'rwanda'),
-    '葉門': ('葉門', 'yemen'),
-    '台灣': ('台灣', '臺灣', '阿里山', 'taiwan'),
-}
 
 # auto saved roast records are named <batch>_<yy-MM-dd>_<hhmm> by Artisan
 _RECORD_NAME: Final[re.Pattern[str]] = re.compile(r'\d\d-\d\d-\d\d_\d{4}')
@@ -61,12 +44,12 @@ def norm(path:str) -> str:
     return os.path.normcase(os.path.abspath(path))
 
 def suggest_origin(*texts:str) -> str|None:
-    """Origin suggested by keywords found in the given texts (file name, title, beans)."""
-    hay = ' '.join(t for t in texts if t).lower()
-    for origin, words in ORIGIN_KEYWORDS.items():
-        if any(w in hay for w in words):
-            return origin
-    return None
+    """Country suggested by the bean list for the given texts (file name, title, beans)."""
+    hay = ' '.join(t for t in texts if t)
+    candidates = match_beans(hay)
+    if candidates and len({c.country for c in candidates}) == 1:
+        return candidates[0].country
+    return match_place(hay)[0] or None
 
 def weight_in_kg(weight:Any) -> float|None:
     """Green weight of Artisan's weight entry [in, out, unit] in kg."""
@@ -258,8 +241,22 @@ class FileIndex:
     def _edit(self, path:str) -> dict[str, Any]:
         return self.data['files'].setdefault(norm(path), {})  # type: ignore[no-any-return]
 
+    @staticmethod
+    def _parsed(path:str) -> dict[str, Any]:
+        return parse_name(os.path.splitext(os.path.basename(path))[0]) or {}
+
     def origin(self, path:str) -> str:
-        return str(self.tags(path).get('origin') or UNTAGGED)
+        """Country of a file: tagged by hand, else read from a file name following the naming scheme."""
+        return str(self.tags(path).get('origin') or self._parsed(path).get('country') or UNTAGGED)
+
+    def region(self, path:str) -> str:
+        return str(self.tags(path).get('region') or self._parsed(path).get('region') or NO_REGION)
+
+    def set_region(self, path:str, region:str|None) -> None:
+        if region and region != NO_REGION:
+            self._edit(path)['region'] = region
+        else:
+            self._edit(path).pop('region', None)
 
     def set_origin(self, path:str, origin:str|None) -> None:
         if origin and origin != UNTAGGED:
@@ -269,21 +266,28 @@ class FileIndex:
             self._edit(path).pop('origin', None)
 
     def origins(self) -> list[str]:
-        return list(self.data['origins'])
+        """Countries offered as quick buttons: the order set by hand, then the countries of the bean list."""
+        own = list(self.data['origins'])
+        return own + [c for c in countries() if c not in own and c not in self.data.get('hidden_origins', [])]
 
     def add_origin(self, origin:str) -> None:
         origin = origin.strip()
-        if origin and origin != UNTAGGED and origin not in self.data['origins']:
-            self.data['origins'].append(origin)
+        if origin in self.data.get('hidden_origins', []):
+            self.data['hidden_origins'].remove(origin)
+        if origin and origin != UNTAGGED and origin not in self.origins():
+            self.data['origins'] = self.origins() + [origin]
 
     def remove_origin(self, origin:str) -> None:
         """Removes an origin button; files tagged with it become untagged."""
         self.data['origins'] = [o for o in self.data['origins'] if o != origin]
+        if origin in countries():
+            self.data.setdefault('hidden_origins', []).append(origin)
         for entry in self.data['files'].values():
             if isinstance(entry, dict) and entry.get('origin') == origin:
                 entry.pop('origin', None)
 
     def move_origin(self, origin:str, delta:int) -> None:
+        self.data['origins'] = self.origins() # from now on the order is the one set by hand
         items = self.data['origins']
         if origin in items:
             i = items.index(origin)
@@ -311,6 +315,9 @@ class FileIndex:
         override = self.tags(path).get('kg')
         if isinstance(override, (int, float)) and override > 0:
             return float(override)
+        named = self._parsed(path).get('kg')   # a file named by the scheme says for which weight the curve is
+        if isinstance(named, (int, float)) and named > 0:
+            return float(named)
         if meta is not None and isinstance(meta.get('kg'), (int, float)) and meta['kg'] > 0:
             return float(meta['kg'])
         return kg_from_name(os.path.basename(path))
@@ -397,3 +404,44 @@ class FileIndex:
         self.data['cache'].pop(p, None)
         for kind in (BACKGROUND, RECORD):
             self.data['order'][kind] = [q for q in self.data['order'].get(kind, []) if q != p]
+
+    # -- renaming in batches, with undo --------------------------------------------------------
+
+    def rename_batch(self, pairs:list[tuple[str, str]]) -> tuple[list[tuple[str, str]], list[str]]:
+        """Renames files (path, new name). Returns the (old path, new path) done and the error texts.
+        The batch is logged so that undo_last_rename() can take it back."""
+        done:list[tuple[str, str]] = []
+        errors:list[str] = []
+        for path, new_name in pairs:
+            try:
+                new = self.rename(path, new_name)
+                if norm(new) != norm(path):
+                    done.append((path, new))
+            except Exception as e: # pylint: disable=broad-except
+                errors.append(f'{os.path.basename(path)}：{e}')
+        if done:
+            self.data.setdefault('rename_log', []).append([[old, new] for old, new in done])
+            self.data['rename_log'] = self.data['rename_log'][-20:]
+        return done, errors
+
+    def last_rename(self) -> list[tuple[str, str]]:
+        log = self.data.get('rename_log', [])
+        return [(old, new) for old, new in log[-1]] if log else []
+
+    def undo_last_rename(self) -> tuple[list[tuple[str, str]], list[str]]:
+        """Gives the files of the last batch their former names back. Returns (new path, old path) done and errors."""
+        batch = self.last_rename()
+        done:list[tuple[str, str]] = []
+        errors:list[str] = []
+        for old, new in batch:
+            try:
+                if os.path.isfile(new):
+                    self.rename(new, os.path.basename(old))
+                    done.append((new, old))
+                else:
+                    errors.append(f'{os.path.basename(new)}：找不到檔案')
+            except Exception as e: # pylint: disable=broad-except
+                errors.append(f'{os.path.basename(new)}：{e}')
+        if batch:
+            self.data['rename_log'].pop()
+        return done, errors

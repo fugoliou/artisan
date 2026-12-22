@@ -38,6 +38,7 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QAbstractItemView, QBoxLayout, QDockWidget, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QPushButton, QSizePolicy, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from artisanlib.fugo_beans import parse_name, split_version
 from artisanlib.util import deserialize, serialize, encodeLocalStrict
 
 if TYPE_CHECKING:
@@ -428,6 +429,13 @@ class PlaybackController:
         stem, ext = os.path.splitext(name)
         batch = f'{qmc.roastbatchprefix}{qmc.roastbatchnr}' if qmc.roastbatchnr else 'modified'
         batch = ''.join('-' if ch in '\\/:*?"<>|' else ch for ch in batch) # characters not allowed in Windows file names
+        # a version of a version is named after the bean, not after the former version:
+        # 國家_產區_豆名_5kg_#540 modified in batch 556 becomes 國家_產區_豆名_5kg_#556 (see artisanlib/fugo_beans.py)
+        parsed = parse_name(stem)
+        if parsed is not None and parsed['version']:
+            stem = stem[:len(stem) - len(str(parsed['version'])) - 1]
+        elif parsed is None:
+            stem = split_version(stem)[0]
         candidate = os.path.join(folder, f'{stem}_{batch}{ext or ".alog"}')
         n = 2
         while os.path.exists(candidate):

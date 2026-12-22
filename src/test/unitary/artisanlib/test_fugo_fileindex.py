@@ -5,14 +5,15 @@ from typing import Any
 
 import pytest
 
-from artisanlib.fugo_fileindex import (BACKGROUND, NO_KG, RECORD, UNTAGGED, FileIndex, curve_points, extract_meta, guess_kind,
+from artisanlib.fugo_fileindex import (BACKGROUND, NO_KG, NO_REGION, RECORD, UNTAGGED, FileIndex, curve_points, extract_meta, guess_kind,
     kg_from_name, kg_label, suggest_origin, weight_in_kg)
 
 
 def test_suggest_origin() -> None:
     assert suggest_origin('瓜地馬拉-綜合') == '瓜地馬拉'
     assert suggest_origin('#545_26-12-16_1651', 'Ethiopia Guji G1') == '衣索比亞'
-    assert suggest_origin('冰山') is None
+    assert suggest_origin('丹桂') == '衣索比亞'
+    assert suggest_origin('神秘豆') is None
 
 def test_weight() -> None:
     assert weight_in_kg([5000, 4300, 'g']) == 5.0
@@ -63,12 +64,13 @@ def test_scan_tags_and_persistence(index:FileIndex, tmp_path:Any) -> None:
     index.set_origin(a, '瓜地馬拉')
     index.set_favourite(a, True)
     index.set_kg(b, 5)
-    assert index.origins() == ['瓜地馬拉']
+    assert index.origins()[:2] == ['衣索比亞', '肯亞'] and '瓜地馬拉' in index.origins()   # the countries of the bean list
     assert index.kg(b, None) == 5 and index.kg(a, {'kg': 4.2}) == 4.2 and index.kg(a, None) is None
     assert index.kind(a) == BACKGROUND and index.kind(b) == RECORD
     index.save()
     again = FileIndex(index.path)
     assert again.origin(a) == '瓜地馬拉' and again.favourite(a) and again.kg(b, None) == 5
+    assert again.region(a) == NO_REGION
     with open(a, encoding='utf-8') as f:
         assert f.read() == '{}'           # the profile itself is never written
 
@@ -103,8 +105,31 @@ def test_rename_move_delete_follow_the_file(index:FileIndex, tmp_path:Any) -> No
 def test_remove_origin_untags_files(index:FileIndex, tmp_path:Any) -> None:
     a = touch(tmp_path, 'a.alog')
     index.set_origin(a, '巴西')
-    index.add_origin('肯亞')
-    index.move_origin('肯亞', -1)
-    assert index.origins() == ['肯亞', '巴西']
+    index.add_origin('寮國')
+    assert index.origins()[-1] == '寮國'
+    index.move_origin('寮國', -100)
+    assert index.origins()[0] == '寮國'
     index.remove_origin('巴西')
-    assert index.origins() == ['肯亞'] and index.origin(a) == UNTAGGED
+    assert '巴西' not in index.origins() and index.origin(a) == UNTAGGED
+    index.add_origin('巴西')
+    assert '巴西' in index.origins()
+
+def test_scheme_names_need_no_tags(index:FileIndex, tmp_path:Any) -> None:
+    a = touch(tmp_path, '瓜地馬拉_安提瓜_花神 經典款_5kg_#556.alog')
+    assert index.origin(a) == '瓜地馬拉' and index.region(a) == '安提瓜' and index.kg(a, {'kg': 4.0}) == 5.0
+    assert index.kind(a) == BACKGROUND
+    index.set_region(a, '薇薇特南果')        # a tag set by hand wins
+    assert index.region(a) == '薇薇特南果'
+
+def test_rename_batch_and_undo(index:FileIndex, tmp_path:Any) -> None:
+    a = touch(tmp_path, '丹桂.alog')
+    b = touch(tmp_path, '冰山.alog')
+    touch(tmp_path, '衣索比亞_西達摩_冰山美梨_5kg.alog')
+    index.set_favourite(a, True)
+    done, errors = index.rename_batch([(a, '衣索比亞_耶家雪啡_丹桂_5kg'), (b, '衣索比亞_西達摩_冰山美梨_5kg')])
+    assert len(done) == 1 and len(errors) == 1 and os.path.isfile(b)          # the name already taken is refused
+    new = done[0][1]
+    assert index.favourite(new) and index.origin(new) == '衣索比亞'
+    undone, errors = index.undo_last_rename()
+    assert errors == [] and os.path.isfile(a) and not os.path.exists(new) and index.favourite(a)
+    assert index.last_rename() == []
