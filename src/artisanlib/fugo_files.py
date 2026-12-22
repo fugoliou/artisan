@@ -24,6 +24,7 @@
 import datetime
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any, Final, TYPE_CHECKING
 
@@ -136,6 +137,35 @@ def dropped_curve(mime:Any) -> str:
     except Exception: # pylint: disable=broad-except
         pass
     return ''
+
+
+RECORD_TEMPLATE: Final[str] = '~date_~time_~title_~batch'   # e.g. 26-12-22_1435_花神圓豆_#569
+RECORD_FOLDER: Final[str] = 'FUGO烘焙紀錄'
+
+def ensure_autosave(aw:'ApplicationWindow') -> None:
+    """Every roast is saved by itself with the date, the time, the bean and the batch number in its name.
+    Set once; what is chosen later in 設定 ▾ → 自動存檔命名 (also switching it off) is left alone."""
+    try:
+        index = FileIndex(os.path.join(getDataDirectory() or os.path.expanduser('~'), INDEX_FILENAME))
+        if index.data.get('autosave_set'):
+            return
+        qmc = aw.qmc
+        folder = str(qmc.autosavepath or '')
+        if not folder or not os.path.isdir(folder):
+            folder = os.path.join(aw.getDefaultPath() or os.path.expanduser('~'), RECORD_FOLDER)
+            os.makedirs(folder, exist_ok=True)
+        qmc.autosavepath = folder
+        qmc.autosaveprefix = RECORD_TEMPLATE
+        qmc.autosaveflag = 1
+        index.add_folder(folder)
+        index.data['autosave_set'] = True
+        index.save()
+        page = globals().get('_start_page')
+        if page is not None:   # the picker already open keeps its own copy of the index
+            page.index.add_folder(folder)
+            page.index.data['autosave_set'] = True
+    except Exception as e: # pylint: disable=broad-except
+        _log.exception(e)
 
 
 def brand_file(name:str) -> str:
@@ -334,9 +364,9 @@ class AutosaveDialog(QDialog):
     """Automatic naming of the roast records: sets Artisan's own autosave options."""
 
     PRESETS: Final[tuple[tuple[str, str], ...]] = (
+        ('日期_時間_豆名_批次（建議）', '~date_~time_~title_~batch'),
         ('日期_豆名_批次', '~date_~title_~batch'),
         ('批次_日期_時間（Artisan 預設）', '~batch_~date_~time'),
-        ('日期_時間_豆名_批次', '~date_~time_~title_~batch'),
         ('豆名_批次_日期', '~title_~batch_~date'))
 
     def __init__(self, parent:QWidget, aw:'ApplicationWindow') -> None:
@@ -384,7 +414,8 @@ class AutosaveDialog(QDialog):
         buttons.addWidget(save)
         layout = QVBoxLayout(self)
         layout.addLayout(grid)
-        note = QLabel('豆名取自「烘焙屬性」的標題。這裡改的是 Artisan 自己的自動存檔設定（設定 → 自動存檔）。')
+        note = QLabel('豆名是開始記錄時那條背景曲線的豆名。檔名要以「日期_時間」開頭，才會被歸到「烘焙紀錄」並按天排列。'
+            '批次號用的是 Artisan 的批次計數（設定 → 批次）。')
         note.setWordWrap(True)
         note.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
         layout.addWidget(note)
@@ -1184,6 +1215,9 @@ class FileManagerDialog(QDialog):
         files:list[Entry]|None = None
         batches:dict[str, list[Entry]] = {}
         comparing:list[Entry]|None = None
+        if self.kind == RECORD and not searching:
+            self._refresh_records(base)   # the roast records are looked up by day
+            return
         if searching:
             self._crumb('搜尋結果', False, (None, None, None))   # a search shows its hits directly, whatever the level
             files = base
@@ -1283,6 +1317,68 @@ class FileManagerDialog(QDialog):
         self.pos_hint.setText('括號是跟第一個批次的差異。點一個看曲線，再按右邊的按鈕。' if comparing is not None else
             ('點檔案看預覽，再按右邊的按鈕；也可以直接拖到左邊的排程。' if files is not None else '點一下往下一層。'))
         self._update_move_buttons()
+
+    WEEKDAYS: Final[str] = '一二三四五六日'
+
+    def _refresh_records(self, base:list[Entry]) -> None:
+        """Roast records by day: the days, newest first; a day shows its roasts in the order they were roasted,
+        each with the time, the bean and the batch number."""
+        days:dict[str, list[Entry]] = {}
+        for e in base:
+            days.setdefault(e.date_text[:10] or '沒有日期', []).append(e)
+        day = self.pos_origin if self.pos_origin in days else None
+        self._crumb('選日期', day is not None, (None, None, None))
+        if day is None:
+            self._shown = []
+            this_year = datetime.date.today().year
+            for k, key in enumerate(sorted(days, reverse=True)):
+                try:
+                    d = datetime.date.fromisoformat(key)
+                    text = (f'{d.month}/{d.day}' if d.year == this_year else f'{d.year}/{d.month}/{d.day}') + f'（{self.WEEKDAYS[d.weekday()]}）'
+                except ValueError:
+                    text = key
+                beans = len({self._record_bean(e) for e in days[key]})
+                tile = self._tile(text, f'{len(days[key])} 鍋　{beans} 款豆', self._fit(212))
+                tile.clicked.connect(lambda _=False, t=key: self._go(t, None, None))
+                self.tile_grid.addWidget(tile, k // self._columns(212), k % self._columns(212))
+            if not days:
+                self.tile_grid.addWidget(QLabel('還沒有烘焙紀錄。烘完下豆後會自動存檔（設定 ▾ → 自動存檔命名）。'), 0, 0)
+            self.pos_hint.setText('點一天看那天烘的每一鍋。')
+        else:
+            self._crumb(day, False, (day, None, None))
+            files = sorted(days[day], key=lambda e: e.epoch)
+            self._shown = files
+            seen:dict[str, int] = {}
+            for k, e in enumerate(files):
+                bean = self._record_bean(e)
+                seen[bean] = seen.get(bean, 0) + 1   # the how-manieth roast of this bean that day
+                again = f'　第 {seen[bean]} 鍋' if sum(1 for x in files if self._record_bean(x) == bean) > 1 else ''
+                font = QFont(self.font())
+                font.setPixelSize(17)
+                font.setWeight(QFont.Weight.DemiBold)
+                name = QFontMetrics(font).elidedText(f'{e.date_text[11:]}　{bean}', Qt.TextElideMode.ElideRight, self._fit(262) - 28)
+                sub = ' ・ '.join(x for x in (str(e.meta.get('batch') or ''), e.kg_group if e.kg is not None else '',
+                    format_seconds(e.meta.get('drop_time'))) if x and x != '--:--') + again
+                tile = self._tile(('★ ' if e.favourite else '') + name, sub, self._fit(262), 88)
+                tile.setCheckable(True)
+                tile.setChecked(e.path in self.selected)
+                tile.setStyleSheet('font-size: 17px; padding: 2px 6px;')
+                tile.setToolTip(e.name)
+                tile.clicked.connect(lambda _=False, p=e.path: self._select([p]))
+                self.tile_grid.addWidget(tile, k // self._columns(262), k % self._columns(262))
+                self._tiles[e.path] = tile
+            self.pos_hint.setText('依烘焙時間排列。點一鍋看曲線；可設為背景、開啟或刪除。')
+        self.crumbs.addStretch(1)
+        self._update_move_buttons()
+
+    @staticmethod
+    def _record_bean(e:Entry) -> str:
+        """The bean a roast record is of: the title it was saved with, else what its file name says."""
+        title = str(e.meta.get('title') or '').strip()
+        if title and title != 'Roaster Scope':
+            return title
+        parts = [x for x in e.name.split('_') if x and not re.fullmatch(r'[\d-]+|#?\d+', x)]
+        return parts[0] if parts else e.name
 
     def _refresh_list(self, base:list[Entry]) -> None:
         # quick buttons: country, region, kg (each row can hold several choices)

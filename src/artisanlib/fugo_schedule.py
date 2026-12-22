@@ -167,6 +167,9 @@ class RoastDirector:
                 self._fc_auto_idx = -1
                 self._fc_seen = 0
                 self._finished = self._dropped = self.silenced = False
+                path = self.current_path()
+                if path:   # the record is saved under the name of the bean roasted (file name, ~title)
+                    qmc.title = bean_title(path)
             self._roasting = roasting
             key = self.current_key()
             if not roasting or not key:
@@ -1100,6 +1103,7 @@ _keep:list[Any] = [] # module level references keep the widgets and the timer al
 
 def install_schedule(aw:'ApplicationWindow', playback_panel:Any) -> SchedulePanel|None:
     try:
+        fugo_files.ensure_autosave(aw)
         plan = RoastPlan(os.path.join(getDataDirectory(), PLAN_FILENAME))
         director = RoastDirector(aw, plan)
         panel = SchedulePanel(aw, director)
