@@ -156,7 +156,38 @@ class PlaybackController:
                     if 0 <= idx < len(qmc.timeB) and self.index_passed(idx)}
             self._paused_by_us = False
             self.aw.updatePlaybackIndicatorSignal.emit()
-            self.aw.sendmessage(f'接回曲線：依{self.replay_mode()}從下一個還沒執行的事件起繼續回放')
+            restored = self.restore_curve_values()
+            self.aw.sendmessage(f'接回曲線：依{self.replay_mode()}繼續回放' + (f'，已調回 {restored}' if restored else ''))
+
+    def curve_values(self) -> dict[int, int]:
+        """Per replayed event type the value the background curve holds right now (its last event already passed)."""
+        qmc = self.aw.qmc
+        latest:dict[int, tuple[int, int]] = {}
+        n = min(len(qmc.backgroundEvents), len(qmc.backgroundEtypes), len(qmc.backgroundEvalues))
+        for i in range(n):
+            etype = qmc.backgroundEtypes[i]
+            idx = qmc.backgroundEvents[i]
+            if (0 <= etype < 4 and qmc.specialeventplayback[etype] and 0 <= idx < len(qmc.timeB)
+                    and (qmc.timeindexB[6] == 0 or idx <= qmc.timeindexB[6])
+                    and (i in qmc.replayedBackgroundEvents or self.index_passed(idx))
+                    and (etype not in latest or idx >= latest[etype][0])):
+                latest[etype] = (idx, self.event_value(i))
+        return {etype: value for etype, (_idx, value) in latest.items()}
+
+    def restore_curve_values(self) -> str:
+        """Resuming playback: fire, air, ... go back at once to the values of the curve at this point of the roast.
+        Sent through Artisan's own slider path, as a manual change would be. Returns a text of what was changed."""
+        if not self.roasting():
+            return ''
+        qmc = self.aw.qmc
+        changed:list[str] = []
+        for etype, value in sorted(self.curve_values().items()):
+            # as in Artisan's playback: only event types named the same in the background and the current setup
+            if qmc.etypesf(etype) == qmc.Betypesf(etype) and int(self.aw.eventslidervalues[etype]) != value:
+                self.aw.moveslider(etype, value, forceLCDupdate=True)
+                self.aw.sliderReleased(etype, force=True)
+                changed.append(f'{qmc.etypesf(etype)} {value}')
+        return '、'.join(changed)
 
     def toggle(self) -> None:
         if self.aw.qmc.backgroundPlaybackEvents:
@@ -885,7 +916,7 @@ class PlaybackPanel(QDockWidget):
                 self.status.setStyleSheet(status_chip_style(WARNING, '#14183C'))
                 self.toggle.setText('接回曲線')
                 self.toggle.setEnabled(True)
-                self.hint.setText(mode + '回放已暫停，由你調整。接回後從下一個還沒執行的事件起繼續。')
+                self.hint.setText(mode + '回放已暫停，由你調整。接回時會立刻調回曲線當下的數值，再繼續回放。')
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 

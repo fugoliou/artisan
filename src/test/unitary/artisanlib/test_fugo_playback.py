@@ -53,6 +53,9 @@ class FakeQmc:
         self.backgroundPlaybackEvents = False
         self.replayedBackgroundEvents = set()
     @staticmethod
+    def etypesf(n:int) -> str:
+        return ['風量', '滾筒', '風門', '火力', '--'][n]
+    @staticmethod
     def Betypesf(n:int) -> str:
         return ['風量', '滾筒', '風門', '火力', '--'][n]
     @staticmethod
@@ -70,6 +73,7 @@ class FakeWindow:
         self.updatePlaybackIndicatorSignal = FakeSignal()
         self.eventslidermin = [0, 0, 0, 0]
         self.eventslidermax = [100, 100, 100, 100]
+        self.eventslidervalues = [0, 0, 0, 0]
         self.messages:list[str] = []
         self.slider_calls:list[tuple[str, int, int]] = []
     def sendmessage(self, msg:str, **_kw:Any) -> None:
@@ -255,3 +259,20 @@ def test_drum_events_are_not_listed(ctl:PlaybackController) -> None:
     qmc.specialeventplayback = [True, True, False, True]
     qmc.backgroundEtypes = [0, 1, 3, 3, 0]
     assert ctl.event_rows() == [0, 2, 3, 4]
+
+
+def test_resume_sets_fire_and_air_back_to_the_curve(ctl:PlaybackController) -> None:
+    aw:Any = ctl.aw
+    start_roast(ctl, 250)            # curve at 250s: air 70 (event at 100s), fire 70 (event at 200s)
+    ctl.enter_manual()
+    aw.eventslidervalues = [70, 0, 0, 20]   # the operator lowered the fire by hand; air is still on the curve
+    aw.slider_calls.clear()
+    ctl.resume_playback()
+    assert aw.slider_calls == [('move', 3, 70), ('release', 3, 0)]   # only the fire needs to go back
+    assert '火力 70' in aw.messages[-1]
+
+def test_resume_before_the_roast_changes_nothing(ctl:PlaybackController) -> None:
+    aw:Any = ctl.aw
+    aw.qmc.backgroundPlaybackEvents = False
+    ctl.resume_playback()
+    assert aw.slider_calls == []
