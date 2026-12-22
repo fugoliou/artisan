@@ -326,6 +326,7 @@ CARD_STYLE: Final[str] = (
     'QFrame[pot="next"] QLabel#name, QFrame[pot="later"] QLabel#name { font-size: 18px; }'
     'QFrame[pot][picked="yes"] { border: 2px solid #4FC3E9; }'
     'QFrame[pot] QLabel#tag { font-size: 14px; font-weight: 700; }'
+    'QFrame[pot] QLabel#info { font-size: 15px; font-weight: 500; }'
     'QFrame[pot] QLabel#sub { font-size: 13px; color: #A3192A; font-weight: 500; }'
     'QPushButton#mini { min-width: 40px; max-width: 46px; min-height: 30px; max-height: 30px; padding: 0; font-size: 18px; }')
 
@@ -366,12 +367,20 @@ class Card(QFrame):
         name = QLabel(bean_title(path).replace('_', ' '))   # spaces let a long name wrap
         name.setObjectName('name')
         name.setWordWrap(True)
-        name.setToolTip(bean_subtitle(path) + '\n' + panel.summary(path))
+        name.setToolTip('點一下看這一鍋的資料')
         box.addWidget(name)
         if not os.path.isfile(path):
             missing = QLabel('找不到檔案')
             missing.setObjectName('sub')
             box.addWidget(missing)
+        if picked:
+            # tapped: the data of this roast is shown right in the card (tap again to close)
+            lines = [bean_subtitle(path).replace('・', '　')]
+            lines += [x.strip() for x in panel.summary(path).replace('　', '\n').split('\n') if x.strip()]
+            info = QLabel('\n'.join(lines))
+            info.setObjectName('info')
+            info.setWordWrap(True)
+            box.addWidget(info)
         if item_id is not None:
             box.addLayout(head)
 

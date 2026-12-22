@@ -1170,6 +1170,17 @@ class SetpointList(QWidget):
             _log.exception(e)
 
 
+def hide_plus_icon(aw:'ApplicationWindow') -> None:
+    """The account icon at the left of Artisan's top row (its artisan.plus service) is not used here: hidden.
+    The service itself is untouched; it stays reachable in Artisan's menu."""
+    try:
+        actions = aw.ntb.actions()
+        if actions and actions[0].isVisible():   # Artisan keeps this action first in its tool bar
+            actions[0].setVisible(False)
+    except Exception as e: # pylint: disable=broad-except
+        _log.exception(e)
+
+
 def move_readouts_above_chart(aw:'ApplicationWindow') -> None:
     """Moves Artisan's temperature readouts (ET, BT, deltas, ...) from the right of the chart into Artisan's top
     row, right of the timer: tool bar, phases, buttons, timer and temperatures form one line.
@@ -1341,6 +1352,7 @@ class PlaybackPanel(QDockWidget):
                     for n in range(4) if aw.eventslidervisibilities[n])   # all of them, the drum included
             if aw.sliderDock.isVisible():
                 aw.sliderDock.setVisible(False)   # Artisan's own sliders on the left are replaced by the rows here
+            hide_plus_icon(aw)
             if aw.EventsGroupLayout.isVisible() or any(aw.minieventsflags):
                 # Artisan's event editor row below the chart is not used: events are set in the list of set points
                 aw.minieventsflags = [0, 0, 0]
