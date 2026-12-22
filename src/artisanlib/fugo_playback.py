@@ -29,9 +29,10 @@
 import bisect
 import logging
 import os
+import re
 import uuid
 from collections.abc import Sequence
-from typing import Final, TYPE_CHECKING
+from typing import Any, Final, TYPE_CHECKING
 
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QColor
@@ -52,6 +53,9 @@ TIME_STEP: Final[int] = 5    # +/- buttons move an event by this many seconds
 TEMP_STEP: Final[int] = 1    # +/- buttons move an event by this many degrees of the background temperature
 
 # event types not shown in the panel (they are still replayed and recorded by Artisan as set up)
+HOLD_STEP: Final[int] = 10      # seconds per press of the hold time buttons
+HOLD_MAX: Final[int] = 1800
+_HOLD_TAG: Final[re.Pattern[str]] = re.compile(r'\s*hold=(\d+)')   # kept in the description of a background event
 HIDDEN_EVENT_NAMES: Final[tuple[str, ...]] = ('滾筒', 'Drum')
 
 # FUGO CAFFE design tokens
@@ -115,6 +119,10 @@ class PlaybackController:
         self._tp_key:object = None
         self._tp_idx:int = 0
         self._was_start:bool = False
+        self.orig_strings:list[str] = []
+        self._hold_until:float|None = None     # roast clock (seconds) at which the running hold ends
+        self._hold_sample:int = -1             # background sample of the set point being held
+        self._hold_done:set[int] = set()       # samples of the set points whose hold was started or skipped
 
     # -- state -----------------------------------------------------------------
 
@@ -139,14 +147,20 @@ class PlaybackController:
 
     def enter_manual(self) -> None:
         qmc = self.aw.qmc
-        if qmc.backgroundPlaybackEvents:
+        if self._hold_until is not None:
+            # taking over during a hold ends the hold; playback is off already
+            self._hold_until = None
+            self._paused_by_us = True
+            self.aw.sendmessage('手動接手：定時已取消，背景曲線回放暫停')
+        elif qmc.backgroundPlaybackEvents:
             qmc.turn_playback_event_OFF()
             self._paused_by_us = True
             self.aw.updatePlaybackIndicatorSignal.emit()
             self.aw.sendmessage('手動接手：背景曲線回放已暫停')
 
-    def resume_playback(self) -> None:
+    def resume_playback(self, after_hold:bool = False) -> None:
         qmc = self.aw.qmc
+        self._hold_until = None
         if not qmc.backgroundPlaybackEvents:
             # marks every event before NOW as done, so playback continues with the next pending event
             qmc.turn_playback_event_ON()
@@ -157,8 +171,108 @@ class PlaybackController:
                     if 0 <= idx < len(qmc.timeB) and self.index_passed(idx)}
             self._paused_by_us = False
             self.aw.updatePlaybackIndicatorSignal.emit()
+            # set points passed meanwhile do not start their hold afterwards
+            self._hold_done.update(qmc.backgroundEvents[g[0]] for g in self.groups() if all(self.executed(i) for i in g))
             restored = self.restore_curve_values()
-            self.aw.sendmessage(f'接回曲線：依{self.replay_mode()}繼續回放' + (f'，已調回 {restored}' if restored else ''))
+            self.aw.sendmessage(('定時結束' if after_hold else '接回曲線') + f'：依{self.replay_mode()}繼續回放' +
+                (f'，已調到 {restored}' if restored else ''))
+
+    # -- hold: a set point keeps its values for a fixed time, whatever the temperature does ------------
+
+    def hold_seconds(self, group:Sequence[int]) -> int:
+        strings = self.aw.qmc.backgroundEStrings
+        found = [int(m.group(1)) for i in group if i < len(strings) for m in [_HOLD_TAG.search(str(strings[i]))] if m]
+        return max(found, default=0)
+
+    def set_hold(self, group:Sequence[int], seconds:int) -> list[int]:
+        """Sets the hold time of a set point (0 removes it). A set point with a hold gets a value of every type,
+        as it forces all of them. Returns the event indices of the set point afterwards."""
+        if not group or any(self.executed(i) for i in group):
+            return list(group)
+        qmc = self.aw.qmc
+        seconds = max(0, min(HOLD_MAX, int(seconds)))
+        sample = qmc.backgroundEvents[group[0]]
+        if seconds > 0:
+            for etype in self.editable_types():
+                self.ensure_event(sample, etype)
+        group = [i for i in self.event_rows() if qmc.backgroundEvents[i] == sample]
+        for k, i in enumerate(group):
+            text = _HOLD_TAG.sub('', str(qmc.backgroundEStrings[i])).strip()
+            qmc.backgroundEStrings[i] = (f'{text} hold={seconds}'.strip() if k == 0 and seconds > 0 else text)
+        return group
+
+    def finish_hold(self) -> None:
+        """The hold time is over: the set point following the held one is executed at once, whether the roast has
+        reached its temperature or not (so it can never be missed). From there on playback continues as usual."""
+        qmc = self.aw.qmc
+        self._hold_until = None
+        following = [g for g in self.groups() if qmc.backgroundEvents[g[0]] > self._hold_sample]
+        qmc.turn_playback_event_ON()
+        self._paused_by_us = False
+        self.aw.updatePlaybackIndicatorSignal.emit()
+        if not following:
+            qmc.replayedBackgroundEvents = set(range(len(qmc.backgroundEvents)))
+            self.aw.sendmessage('定時結束：後面沒有設定點了')
+            return
+        sample = qmc.backgroundEvents[following[0][0]]
+        # everything up to and including that set point counts as done; the later ones stay pending
+        qmc.replayedBackgroundEvents = {i for i, idx in enumerate(qmc.backgroundEvents) if idx <= sample}
+        changed:list[str] = []
+        for etype in self.editable_types():
+            value = self.carried_value(sample, etype)
+            if qmc.etypesf(etype) == qmc.Betypesf(etype) and int(self.aw.eventslidervalues[etype]) != value:
+                self.aw.moveslider(etype, value, forceLCDupdate=True)
+                self.aw.sliderReleased(etype, force=True)
+                changed.append(f'{qmc.etypesf(etype)} {value}')
+        self.aw.sendmessage('定時結束：直接執行下一個設定點' + (f'（{"、".join(changed)}）' if changed else '') +
+            f'，之後依{self.replay_mode()}繼續')
+
+    def holding(self) -> bool:
+        return self._hold_until is not None
+
+    def hold_left(self) -> float:
+        return 0.0 if self._hold_until is None else max(0.0, self._hold_until - self.now())
+
+    def watch_hold(self) -> None:
+        """Called periodically. Starts the hold of a set point Artisan just fired: playback is switched off for
+        that time, so nothing else is sent. When the time is over playback continues from where the roast is then."""
+        qmc = self.aw.qmc
+        try:
+            if not self.roasting():
+                self._hold_until = None
+                self._hold_done = set()
+            elif self._hold_until is not None:
+                if self.now() >= self._hold_until:
+                    self.finish_hold()
+            elif self.is_playing():
+                for group in self.groups():
+                    sample = qmc.backgroundEvents[group[0]]
+                    seconds = self.hold_seconds(group)
+                    if seconds > 0 and sample not in self._hold_done and all(i in qmc.replayedBackgroundEvents for i in group):
+                        self._hold_done.add(sample)
+                        self._hold_until = self.now() + seconds
+                        self._hold_sample = sample
+                        qmc.turn_playback_event_OFF()
+                        self._paused_by_us = True # so playback is on again for the next roast whatever happens
+                        self.aw.updatePlaybackIndicatorSignal.emit()
+                        self.aw.sendmessage(f'定時 {format_time(seconds)}：這段時間只看時間，不看溫度')
+                        break
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
+    # -- event type names -----------------------------------------------------------------------------
+
+    def mismatched_types(self) -> list[int]:
+        """Replayed event types named differently in the background and the current setup: Artisan skips those."""
+        qmc = self.aw.qmc
+        used = {qmc.backgroundEtypes[i] for i in self.event_rows()}
+        return [t for t in sorted(used) if qmc.etypesf(t) != qmc.Betypesf(t)]
+
+    def align_names(self) -> None:
+        """Takes the current event type names for the loaded background (in memory only), so Artisan replays them."""
+        qmc = self.aw.qmc
+        for t in self.mismatched_types():
+            qmc.Betypes[t] = qmc.etypesf(t)
 
     def curve_values(self) -> dict[int, int]:
         """Per replayed event type the value the background curve holds right now (its last event already passed)."""
@@ -191,14 +305,14 @@ class PlaybackController:
         return '、'.join(changed)
 
     def toggle(self) -> None:
-        if self.aw.qmc.backgroundPlaybackEvents:
+        if self.aw.qmc.backgroundPlaybackEvents or self.holding():
             self.enter_manual()
         else:
             self.resume_playback()
 
     def user_moved_slider(self) -> None:
         """The operator moved a slider by hand: while roasting with playback on this is a manual takeover."""
-        if self.roasting() and self.is_playing():
+        if self.roasting() and (self.is_playing() or self.holding()):
             self.enter_manual()
 
     def set_slider(self, n:int, value:int) -> None:
@@ -219,6 +333,7 @@ class PlaybackController:
             self._bg_key = key
             self.orig_events = [int(e) for e in qmc.backgroundEvents]
             self.orig_values = [float(v) for v in qmc.backgroundEvalues]
+            self.orig_strings = [str(x) for x in qmc.backgroundEStrings]
             return True
         return False
 
@@ -230,6 +345,64 @@ class PlaybackController:
         return [i for i in range(n) if 0 <= qmc.backgroundEtypes[i] < 4 and flags[qmc.backgroundEtypes[i]]
                     and qmc.Betypesf(qmc.backgroundEtypes[i]) not in HIDDEN_EVENT_NAMES
                     and 0 <= qmc.backgroundEvents[i] < len(qmc.timeB)]
+
+    def editable_types(self) -> list[int]:
+        """Event types every set point offers for editing: those of the listed events."""
+        qmc = self.aw.qmc
+        return sorted({qmc.backgroundEtypes[i] for i in self.event_rows()})
+
+    def carried_value(self, sample:int, etype:int) -> int:
+        """Value of a type in force at a sample of the background: that of its last event before, else the slider's."""
+        qmc = self.aw.qmc
+        before = [i for i in range(len(qmc.backgroundEvents)) if qmc.backgroundEtypes[i] == etype and qmc.backgroundEvents[i] <= sample]
+        if before:
+            return self.event_value(max(before, key=lambda i: (qmc.backgroundEvents[i], i)))
+        return int(self.aw.eventslidervalues[etype])
+
+    def _remap(self, shift:Any) -> None:
+        qmc = self.aw.qmc
+        qmc.replayedBackgroundEvents = {shift(i) for i in qmc.replayedBackgroundEvents if shift(i) is not None}
+        qmc.beepedBackgroundEvents = {shift(i) for i in getattr(qmc, 'beepedBackgroundEvents', set()) if shift(i) is not None}
+        self._bg_key = (id(qmc.backgroundprofile), str(qmc.backgroundpath), len(qmc.backgroundEvents))
+
+    def ensure_event(self, sample:int, etype:int) -> int:
+        """Index of the event of a type at a sample of the background. If there is none it is added, holding the
+        value in force there, and placed so that the events stay in the order of the curve (Artisan relies on it)."""
+        qmc = self.aw.qmc
+        for i in range(len(qmc.backgroundEvents)):
+            if qmc.backgroundEvents[i] == sample and qmc.backgroundEtypes[i] == etype:
+                return i
+        value = self.carried_value(sample, etype)
+        pos = bisect.bisect_right([int(e) for e in qmc.backgroundEvents], sample)
+        qmc.backgroundEvents.insert(pos, sample)
+        qmc.backgroundEtypes.insert(pos, etype)
+        qmc.backgroundEvalues.insert(pos, qmc.eventsExternal2InternalValue(value))
+        qmc.backgroundEStrings.insert(pos, '')
+        self.orig_events.insert(pos, -1) # -1: not part of the original background
+        self.orig_values.insert(pos, 0.0)
+        self.orig_strings.insert(pos, '')
+        self._remap(lambda i: i + 1 if i >= pos else i)
+        return pos
+
+    def _remove_event(self, pos:int) -> None:
+        qmc = self.aw.qmc
+        for series in (qmc.backgroundEvents, qmc.backgroundEtypes, qmc.backgroundEvalues, qmc.backgroundEStrings,
+                self.orig_events, self.orig_values, self.orig_strings):
+            if pos < len(series):
+                del series[pos]
+        self._remap(lambda i: None if i == pos else (i - 1 if i > pos else i))
+
+    def _restore_originals(self, keep_executed:bool) -> None:
+        qmc = self.aw.qmc
+        for i in range(min(len(self.orig_events), len(qmc.backgroundEvents)) - 1, -1, -1):
+            if keep_executed and qmc.flagstart and self.executed(i):
+                continue
+            if self.orig_events[i] < 0:
+                self._remove_event(i)
+            else:
+                qmc.backgroundEvents[i] = self.orig_events[i]
+                qmc.backgroundEvalues[i] = self.orig_values[i]
+                qmc.backgroundEStrings[i] = self.orig_strings[i]
 
     def charge_time(self) -> float:
         qmc = self.aw.qmc
@@ -314,13 +487,16 @@ class PlaybackController:
     def modified(self, i:int) -> bool:
         qmc = self.aw.qmc
         return (i < len(self.orig_events) and
-            (qmc.backgroundEvents[i] != self.orig_events[i] or abs(qmc.backgroundEvalues[i] - self.orig_values[i]) > 1e-9))
+            (qmc.backgroundEvents[i] != self.orig_events[i] or abs(qmc.backgroundEvalues[i] - self.orig_values[i]) > 1e-9
+                or str(qmc.backgroundEStrings[i]) != self.orig_strings[i]))
 
     def any_modified(self) -> bool:
         return any(self.modified(i) for i in range(min(len(self.orig_events), len(self.aw.qmc.backgroundEvents))))
 
     def original_text(self, i:int) -> str:
         qmc = self.aw.qmc
+        if self.orig_events[i] < 0:
+            return '新增'
         t = float(qmc.timeB[self.orig_events[i]]) - self.charge_time()
         return f'{format_time(t)}・{int(qmc.eventsInternal2ExternalValue(self.orig_values[i]))}'
 
@@ -406,11 +582,7 @@ class PlaybackController:
         self.move_group([i], delta_seconds)
 
     def restore_all(self) -> None:
-        qmc = self.aw.qmc
-        for i in range(min(len(self.orig_events), len(qmc.backgroundEvents))):
-            if not self.executed(i) or not qmc.flagstart:
-                qmc.backgroundEvents[i] = self.orig_events[i]
-                qmc.backgroundEvalues[i] = self.orig_values[i]
+        self._restore_originals(keep_executed=True)
 
     def redraw(self) -> None:
         try:
@@ -477,9 +649,7 @@ class PlaybackController:
                         self.aw.sendmessage(f'修改過的設定點已另存為背景曲線：{os.path.basename(saved)}')
                     else:
                         self.aw.sendmessage('修改過的設定點無法另存：找不到原本的背景曲線檔')
-                    for i in range(min(len(self.orig_events), len(qmc.backgroundEvents))):
-                        qmc.backgroundEvents[i] = self.orig_events[i]
-                        qmc.backgroundEvalues[i] = self.orig_values[i]
+                    self._restore_originals(keep_executed=False)
                     self.redraw()
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
@@ -509,11 +679,13 @@ class SetpointList(QWidget):
         self.c = controller
         self._groups:list[list[int]] = []
         self._types:list[int] = []
+        self._with_hold:bool = False
         self._selected:int|None = None      # an event index of the selected set point
         self._editor_row:int = -1
         self._built:tuple[object, ...]|None = None
         self._first_pending:int = -1
         self._move_label:QLabel|None = None
+        self._hold_label:QLabel|None = None
         self._spins:dict[int, QSpinBox] = {}
 
         self.title = QLabel('設定點')
@@ -545,7 +717,7 @@ class SetpointList(QWidget):
             f' color: {INK_MUTED}; font-family: {HAN_FONT}; font-size: 12px; }}')
         self.table.cellClicked.connect(self._clicked)
 
-        self.legend = QLabel('灰＝已執行　藍底＝改過')
+        self.legend = QLabel('灰＝已執行　藍底＝改過　定時＝這段只看時間')
         self.legend.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
         self.restore = QPushButton('全部還原')
         self.restore.clicked.connect(self._restore_all)
@@ -618,8 +790,11 @@ class SetpointList(QWidget):
         grid.addWidget(self._move_label, 0, 2)
         grid.addWidget(plus, 0, 3)
         self._spins = {}
-        for row, i in enumerate(group, start=1):
-            etype = qmc.backgroundEtypes[i]
+        own = {qmc.backgroundEtypes[i]: i for i in group}
+        sample = qmc.backgroundEvents[group[0]]
+        row = 0
+        for row, etype in enumerate(self.c.editable_types(), start=1):
+            # every type can be set at every set point; one the set point does not change yet shows the value in force
             label = qmc.Betypesf(etype)
             v_minus = step_button('−', f'{label}減 {VALUE_STEP}')
             v_plus = step_button('+', f'{label}加 {VALUE_STEP}')
@@ -629,33 +804,48 @@ class SetpointList(QWidget):
             spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
             spin.setKeyboardTracking(False)
             spin.setAccessibleName(label)
-            spin.setValue(self.c.event_value(i))
-            spin.valueChanged.connect(lambda v, i=i: self._set_value(i, v))
+            spin.setValue(self.c.event_value(own[etype]) if etype in own else self.c.carried_value(sample, etype))
+            spin.valueChanged.connect(lambda v, t=etype: self._set_type_value(t, v))
             v_minus.clicked.connect(lambda _=False, sp=spin: sp.setValue(sp.value() - VALUE_STEP))
             v_plus.clicked.connect(lambda _=False, sp=spin: sp.setValue(sp.value() + VALUE_STEP))
             grid.addWidget(QLabel(label), row, 0)
             grid.addWidget(v_minus, row, 1)
             grid.addWidget(spin, row, 2)
             grid.addWidget(v_plus, row, 3)
-            self._spins[i] = spin
+            self._spins[etype] = spin
+        h_minus = step_button('−', f'定時減 {HOLD_STEP} 秒')
+        h_plus = step_button('+', f'定時加 {HOLD_STEP} 秒')
+        h_minus.clicked.connect(lambda _=False: self._change_hold(-HOLD_STEP))
+        h_plus.clicked.connect(lambda _=False: self._change_hold(HOLD_STEP))
+        self._hold_label = QLabel('')
+        self._hold_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._hold_label.setStyleSheet(f'font-family: {MONO_FONT}; font-size: 20px; font-weight: 600; color: {NAVY};')
+        hold_name = QLabel('定時')
+        hold_name.setToolTip('到這個設定點後，固定用這組數值這麼久；這段時間不看溫度，時間一到就直接執行下一個設定點。')
+        grid.addWidget(hold_name, row + 1, 0)
+        grid.addWidget(h_minus, row + 1, 1)
+        grid.addWidget(self._hold_label, row + 1, 2)
+        grid.addWidget(h_plus, row + 1, 3)
         return box
 
     def _rebuild(self) -> None:
         qmc = self.aw.qmc
-        self._types = sorted({qmc.backgroundEtypes[i] for g in self._groups for i in g})
+        self._types = self.c.editable_types()
+        self._with_hold = any(self.c.hold_seconds(g) > 0 for g in self._groups)
         pos = self._selected_pos()
         group = self._groups[pos] if pos is not None else []
         if group and any(self.c.executed(i) for i in group):
             pos, group, self._selected = None, [], None   # done: nothing left to change
         self._editor_row = pos + 1 if pos is not None else -1
         self._move_label = None
+        self._hold_label = None
         self._spins = {}
         scroll = self.table.verticalScrollBar()
         position = scroll.value() if scroll is not None else 0
         self.table.clearSpans()
         self.table.setRowCount(0) # drops all former items and the former controls
-        self.table.setColumnCount(2 + len(self._types))
-        self.table.setHorizontalHeaderLabels(['時間', '溫度'] + [qmc.Betypesf(t) for t in self._types])
+        self.table.setColumnCount(2 + len(self._types) + (1 if self._with_hold else 0))
+        self.table.setHorizontalHeaderLabels(['時間', '溫度'] + [qmc.Betypesf(t) for t in self._types] + ['定時'])
         self.table.setRowCount(len(self._groups) + (1 if group else 0))
         for row in range(self.table.rowCount()):
             if row == self._editor_row:
@@ -679,14 +869,38 @@ class SetpointList(QWidget):
         self._redraw_timer.start()
         self.refresh()
 
-    def _set_value(self, i:int, value:int) -> None:
-        if value != self.c.event_value(i):
-            self.c.set_event_value(i, value)
+    def _set_type_value(self, etype:int, value:int) -> None:
+        group = self._selected_group()
+        if not group or any(self.c.executed(i) for i in group):
+            return
+        qmc = self.aw.qmc
+        sample = qmc.backgroundEvents[group[0]]
+        own = {qmc.backgroundEtypes[i]: i for i in group}
+        if etype not in own and value == self.c.carried_value(sample, etype):
+            return
+        i = self.c.ensure_event(sample, etype)   # may add the event, which renumbers the events
+        self._selected = i
+        self._groups = []                        # indices changed: build the list anew
+        self._built = None
+        self.c.set_event_value(i, value)
+        self._redraw_timer.start()
+        self.refresh()
+
+    def _change_hold(self, delta:int) -> None:
+        group = self._selected_group()
+        if group:
+            group = self.c.set_hold(group, self.c.hold_seconds(group) + delta)
+            self._selected = group[0] if group else None
+            self._groups = []
+            self._built = None
             self._redraw_timer.start()
             self.refresh()
 
     def _restore_all(self) -> None:
         self.c.restore_all()
+        self._selected = None
+        self._groups = []
+        self._built = None
         self._redraw_timer.start()
         self.refresh()
 
@@ -697,14 +911,17 @@ class SetpointList(QWidget):
             qmc = self.aw.qmc
             self.c.sync_background()
             groups = self.c.groups()
+            if groups != self._groups and self._groups and self._selected is not None and \
+                    not any(self._selected in g for g in groups):
+                self._selected = None
             selected = self._selected_group() if groups == self._groups else []
             selected_done = bool(selected) and any(self.c.executed(i) for i in selected)
             built = (tuple(tuple(g) for g in groups), self._selected, self.c.by_temperature(), selected_done,
-                tuple(qmc.Betypesf(t) for t in range(4)))
+                tuple(qmc.Betypesf(t) for t in range(4)), any(self.c.hold_seconds(g) > 0 for g in groups))
             if built != self._built:
                 self._groups = groups
                 self._rebuild()
-                self._built = (built[0], self._selected, built[2], False, built[4])
+                self._built = (built[0], self._selected, built[2], False, built[4], built[5])
             self.mode.setText(f'回放依據：{self.c.replay_mode()}')
             self.restore.setEnabled(self.c.any_modified())
             last:dict[int, int] = {}
@@ -721,13 +938,16 @@ class SetpointList(QWidget):
                 last.update(own)
                 texts = [format_time(self.c.event_time(group[0])), '--' if temp is None else f'{temp:.0f}°']
                 texts += [str(last[t]) if t in last else '–' for t in self._types]
+                hold = self.c.hold_seconds(group)
+                if self._with_hold:
+                    texts.append(format_time(hold) if hold else '')
                 is_selected = pos == selected_pos
                 for col, text in enumerate(texts):
                     item = self.table.item(row, col)
                     if item is None:
                         continue
                     item.setText(text)
-                    is_own = col < 2 or self._types[col - 2] in own
+                    is_own = col < 2 or col - 2 >= len(self._types) or self._types[col - 2] in own
                     if is_selected:
                         item.setForeground(QColor('#FFFFFF' if is_own else '#8F96C4'))
                         item.setBackground(QColor(NAVY))
@@ -739,11 +959,9 @@ class SetpointList(QWidget):
                 temp = self.c.event_temp(first)
                 self._move_label.setText(('--' if temp is None else f'{temp:.0f}°') if self.c.by_temperature()
                     else format_time(self.c.event_time(first)))
-            for i, spin in self._spins.items():
-                if not spin.hasFocus() and spin.value() != self.c.event_value(i):
-                    spin.blockSignals(True)
-                    spin.setValue(self.c.event_value(i))
-                    spin.blockSignals(False)
+            if self._hold_label is not None and selected_pos is not None:
+                hold = self.c.hold_seconds(self._groups[selected_pos])
+                self._hold_label.setText(format_time(hold) if hold else '不定時')
             if first_pending != self._first_pending:
                 self._first_pending = first_pending
                 if first_pending >= 0 and selected_pos is None:
@@ -810,6 +1028,11 @@ class PlaybackPanel(QDockWidget):
         self.hint.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
         self.by_temp = QPushButton('改成依豆溫回放')
         self.by_temp.clicked.connect(self._replay_by_bt)
+        self.names = QLabel('')
+        self.names.setWordWrap(True)
+        self.names.setStyleSheet('font-size: 12px; color: #A63A3A;')
+        self.align = QPushButton('對齊名稱，讓它回放')
+        self.align.clicked.connect(self._align_names)
         self.sliders_box = QWidget()
         self.sliders_layout = QGridLayout(self.sliders_box)
         self.sliders_layout.setContentsMargins(0, 0, 0, 0)
@@ -823,8 +1046,11 @@ class PlaybackPanel(QDockWidget):
         layout.addWidget(self.toggle)
         layout.addWidget(self.hint)
         layout.addWidget(self.by_temp)
+        layout.addWidget(self.names)
+        layout.addWidget(self.align)
         layout.addWidget(self.sliders_box)
         layout.addWidget(self.setpoints, 1)
+        layout.addStretch(0) # takes the room while there are no set points to list
         body.setMinimumWidth(340)
         self.setWidget(body)
 
@@ -848,6 +1074,11 @@ class PlaybackPanel(QDockWidget):
         # same setting as Artisan's background dialog: replay events by BT
         self.aw.qmc.replayType = 1
         self.aw.sendmessage('回放依據已改成豆溫（回溫點之前仍依時間）')
+        self.refresh()
+
+    def _align_names(self) -> None:
+        self.c.align_names()
+        self.c.redraw()
         self.refresh()
 
     def _rebuild_sliders(self, signature:tuple[tuple[int, str, int, int], ...]) -> None:
@@ -888,6 +1119,7 @@ class PlaybackPanel(QDockWidget):
         try:
             aw = self.aw
             self.c.watch_roast_end()
+            self.c.watch_hold()
             self.c.sync_background()
             signature = tuple((n, aw.qmc.etypesf(n), int(aw.eventslidermin[n]), int(aw.eventslidermax[n]))
                     for n in range(4) if aw.eventslidervisibilities[n] and aw.qmc.etypesf(n) not in HIDDEN_EVENT_NAMES)
@@ -905,6 +1137,12 @@ class PlaybackPanel(QDockWidget):
             self.setpoints.setVisible(has_bg)
             if has_bg:
                 self.setpoints.refresh()
+            wrong = self.c.mismatched_types() if has_bg else []
+            self.names.setVisible(bool(wrong))
+            self.align.setVisible(bool(wrong))
+            if wrong:
+                self.names.setText('注意：' + '、'.join(f'背景曲線叫「{aw.qmc.Betypesf(t)}」，現在的設定叫「{aw.qmc.etypesf(t)}」' for t in wrong)
+                    + '。名稱不同，Artisan 不會回放這一項。')
             mode = f'回放依據：{self.c.replay_mode()}。'
             if not has_bg:
                 self.status.setText('無背景事件')
@@ -912,6 +1150,12 @@ class PlaybackPanel(QDockWidget):
                 self.toggle.setText('手動接手')
                 self.toggle.setEnabled(False)
                 self.hint.setText('載入含火力、風力事件的背景曲線後才能回放。')
+            elif self.c.holding():
+                self.status.setText(f'定時中 {format_time(self.c.hold_left())}')
+                self.status.setStyleSheet(status_chip_style('#1B87B4', '#FFFFFF'))
+                self.toggle.setText('手動接手')
+                self.toggle.setEnabled(True)
+                self.hint.setText('這段時間固定用這組數值，不看溫度。時間一到就直接執行下一個設定點，不管溫度到了沒。')
             elif self.c.is_playing():
                 self.status.setText('回放中')
                 self.status.setStyleSheet(status_chip_style(SUCCESS, '#FFFFFF'))

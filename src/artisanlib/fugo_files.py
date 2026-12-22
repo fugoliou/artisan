@@ -27,7 +27,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Final, TYPE_CHECKING
 
-from PyQt6.QtCore import QDate, QFile, QPointF, QRectF, Qt
+from PyQt6.QtCore import QDate, QFile, QPointF, QRectF, QTimer, Qt
 from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QGridLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QScrollArea, QStackedWidget,
@@ -90,6 +90,7 @@ STYLE: Final[str] = (
     f'QHeaderView::section {{ background: #FFFFFF; border: none; border-bottom: 1px solid rgba(32,39,94,0.28); padding: 6px;'
     f' color: {INK_MUTED}; font-size: 12px; }}'
     'QScrollArea { border: none; background: transparent; }'
+    'QLabel { background: transparent; }'
     f'QWidget#card {{ background: #FFFFFF; border: 1px solid {LINE}; border-radius: 16px; }}'
     'QWidget#header { background: #FFFFFF; }')
 
@@ -167,7 +168,7 @@ class CurvePreview(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.points:dict[str, list[float]] = {'t': [], 'bt': [], 'et': []}
-        self.setMinimumHeight(190)
+        self.setMinimumHeight(120)
 
     def set_points(self, points:dict[str, list[float]]) -> None:
         self.points = points
@@ -562,8 +563,10 @@ class FileManagerDialog(QDialog):
     RECORD_COLUMNS: Final[tuple[str, ...]] = ('日期', '豆名', '批次', '入豆重量', '烘焙時間', '產區', '備註')
     BACKGROUND_COLUMNS: Final[tuple[str, ...]] = ('名稱', '國家', '公斤數', '烘焙時間', '日期', '常用')
 
-    def __init__(self, aw:'ApplicationWindow') -> None:
+    def __init__(self, aw:'ApplicationWindow', embedded:bool = False) -> None:
         super().__init__(aw)
+        self._laid_out:tuple[int, int] = (0, 0)
+        self.embedded = embedded   # shown as Artisan's start page instead of a window of its own
         self.aw = aw
         data_dir = getDataDirectory() or os.path.expanduser('~')
         self.index = FileIndex(os.path.join(data_dir, INDEX_FILENAME))
@@ -818,8 +821,8 @@ class FileManagerDialog(QDialog):
 
         self.status = QLabel('')
         self.status.setStyleSheet(f'color: {INK_MUTED}; font-size: 12px;')
-        close = QPushButton('關閉')
-        close.clicked.connect(self.close)
+        close = QPushButton('不選，直接看曲線' if self.embedded else '關閉')
+        close.clicked.connect(self.reject)
         foot = QHBoxLayout()
         foot.addWidget(self.status, 1)
         foot.addWidget(close)
@@ -856,6 +859,13 @@ class FileManagerDialog(QDialog):
             if folder and os.path.isdir(folder):
                 self.index.add_folder(folder)
         self.index.save()
+
+    def done(self, result:int) -> None:
+        if self.embedded:
+            # the start page is never closed: a choice made (or none wanted) leads to the chart
+            self.aw.dashboard.hide_dashboard()
+        else:
+            super().done(result)
 
     def rescan(self) -> None:
         """Reads the registered folders; key data of new or changed files is read from the profiles and cached."""
@@ -956,8 +966,9 @@ class FileManagerDialog(QDialog):
         self.mode_pos.setChecked(mode == 'pos')
         self.mode_list.setChecked(mode == 'list')
         self.stack.setCurrentIndex(0 if mode == 'pos' else 1)
-        self.index.data['mode'] = mode
-        self.index.save()
+        if not self.embedded: # the start page always opens with the large buttons; the window keeps the mode chosen
+            self.index.data['mode'] = mode
+            self.index.save()
         self.refresh()
 
     def _date_toggled(self, on:bool) -> None:
@@ -996,6 +1007,19 @@ class FileManagerDialog(QDialog):
         b.setEnabled(enabled)
         b.clicked.connect(lambda _=False, t=target: self._go(t[0], t[1], t[2]))
         self.crumbs.addWidget(b)
+
+    def _columns(self, tile_width:int) -> int:
+        """Tiles per row fitting the width at hand."""
+        return max(2, (self.stack.width() - 8) // tile_width)
+
+    def resizeEvent(self, event:Any) -> None:
+        super().resizeEvent(event)
+        if not hasattr(self, 'stack') or not hasattr(self, 'entries'):
+            return # still being built
+        columns = (self._columns(212), self._columns(262))
+        if self.mode == 'pos' and columns != self._laid_out:
+            self._laid_out = columns   # only when another number of tiles fits a row
+            QTimer.singleShot(0, self.refresh)
 
     def _go(self, origin:str|None, region:str|None = None, kg:str|None = None) -> None:
         self.pos_origin, self.pos_region, self.pos_kg = origin, region, kg
@@ -1057,7 +1081,7 @@ class FileManagerDialog(QDialog):
             for k, (text, sub, target) in enumerate(choices):
                 tile = self._tile(text, sub)
                 tile.clicked.connect(lambda _=False, t=target: self._go(t[0], t[1], t[2]))
-                self.tile_grid.addWidget(tile, k // 4, k % 4)
+                self.tile_grid.addWidget(tile, k // self._columns(212), k % self._columns(212))
             if not choices:
                 self.tile_grid.addWidget(QLabel('沒有檔案。請按「資料夾」加入存放 .alog 的資料夾。'), 0, 0)
         else:
@@ -1071,7 +1095,7 @@ class FileManagerDialog(QDialog):
                 tile.setStyleSheet('font-size: 15px;')
                 tile.setToolTip(e.name)
                 tile.clicked.connect(lambda _=False, p=e.path: self._select([p]))
-                self.tile_grid.addWidget(tile, k // 3, k % 3)
+                self.tile_grid.addWidget(tile, k // self._columns(262), k % self._columns(262))
                 self._tiles[e.path] = tile
             if not files:
                 self.tile_grid.addWidget(QLabel('沒有符合的檔案'), 0, 0)
@@ -1437,3 +1461,32 @@ def open_file_manager(aw:'ApplicationWindow') -> None:
     except Exception as e: # pylint: disable=broad-except
         _log.exception(e)
         QMessageBox.warning(aw, '檔案管理', f'檔案管理視窗無法開啟：{e}')
+
+
+_start_page:FileManagerDialog|None = None # module level reference keeps the start page alive
+
+def install_start_page(aw:'ApplicationWindow') -> None:
+    """Artisan's start page (quick links, sponsor, artisan.plus login) is replaced by the bean picker of the
+    file manager: wherever Artisan would show its dashboard the picker is shown. Artisan's dashboard itself
+    stays untouched as page 1 of aw.stack; the picker is added as a further page."""
+    global _start_page # pylint: disable=global-statement
+    try:
+        page = FileManagerDialog(aw, embedded=True)
+        page.setWindowFlags(Qt.WindowType.Widget)
+        index = aw.stack.addWidget(page)
+        _start_page = page
+
+        def redirect(current:int) -> None:
+            if current == 1:
+                page.pos_origin = page.pos_region = page.pos_kg = None  # start at the countries again
+                page.selected = []
+                page.search.clear()
+                page.rescan()
+                page.set_mode('pos')
+                aw.stack.setCurrentIndex(index)
+        aw.stack.currentChanged.connect(redirect)
+        # Artisan's dashboard/chart toggle must lead from the picker back to the chart
+        aw.dashboard.dashboard_active = lambda: aw.stack.currentIndex() in {1, index} # type: ignore[method-assign]
+        redirect(aw.stack.currentIndex())
+    except Exception as e: # pylint: disable=broad-except
+        _log.exception(e)

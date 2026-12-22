@@ -28,6 +28,8 @@ class FakeQmc:
         self.backgroundpath = ''
         self.backgroundPlaybackEvents = True
         self.replayedBackgroundEvents:set[int] = set()
+        self.beepedBackgroundEvents:set[int] = set()
+        self.Betypes = ['風量', '滾筒', '風門', '火力', '--']
         self.specialeventplayback = [True, False, False, True]
         self.replayType = 0
         # background BT: drops from 200 to 100 at the turning point (60s), then rises 0.25 C/s
@@ -55,9 +57,8 @@ class FakeQmc:
     @staticmethod
     def etypesf(n:int) -> str:
         return ['風量', '滾筒', '風門', '火力', '--'][n]
-    @staticmethod
-    def Betypesf(n:int) -> str:
-        return ['風量', '滾筒', '風門', '火力', '--'][n]
+    def Betypesf(self, n:int) -> str:
+        return self.Betypes[n]
     @staticmethod
     def eventsInternal2ExternalValue(v:float) -> int:
         return round((v - 1) * 10)
@@ -288,3 +289,125 @@ def test_version_of_a_version_is_named_after_the_bean(ctl:PlaybackController, tm
         aw.qmc.roastbatchprefix = '#'
         aw.qmc.roastbatchnr = 556
         assert os.path.basename(str(ctl.modified_background_path())) == expected
+
+
+# -- every type editable at every set point --------------------------------------------------------
+
+def test_a_type_missing_at_a_set_point_can_be_set_there(ctl:PlaybackController) -> None:
+    q:Any = ctl.aw.qmc
+    ctl.sync_background()
+    assert ctl.editable_types() == [0, 3]
+    assert ctl.carried_value(200, 0) == 70          # air is still at 70 (set at 100s) when the fire changes at 200s
+    i = ctl.ensure_event(200, 0)                    # the set point at 200s gets an air value of its own
+    assert (q.backgroundEvents, q.backgroundEtypes) == ([100, 100, 200, 200, 300, 400], [0, 3, 3, 0, 3, 0])
+    assert i == 3 and ctl.event_value(i) == 70 and ctl.modified(i) and not ctl.modified(4)
+    assert ctl.ensure_event(200, 0) == 3            # already there: nothing added
+    ctl.set_event_value(i, 55)
+    assert ctl.groups() == [[0, 1], [2, 3], [4], [5]]
+    assert not ctl.sync_background()                # still the same background: the originals are kept
+    ctl.restore_all()
+    assert q.backgroundEvents == [100, 100, 200, 300, 400] and q.backgroundEtypes == [0, 3, 3, 3, 0]
+    assert not ctl.any_modified()
+
+def test_adding_an_event_keeps_the_replayed_ones(ctl:PlaybackController) -> None:
+    q:Any = ctl.aw.qmc
+    start_roast(ctl, 250)
+    ctl.sync_background()
+    q.replayedBackgroundEvents = {0, 1, 2}
+    ctl.ensure_event(300, 0)
+    assert q.backgroundEvents == [100, 100, 200, 300, 300, 400] and q.replayedBackgroundEvents == {0, 1, 2}
+    ctl.ensure_event(150, 3)                        # (not offered by the panel for a point already passed)
+    assert q.replayedBackgroundEvents == {0, 1, 3}
+
+# -- hold --------------------------------------------------------------------------------------------
+
+def test_hold_keeps_the_values_for_its_time_whatever_the_temperature(ctl:PlaybackController) -> None:
+    aw:Any = ctl.aw
+    q = aw.qmc
+    q.replayType = 1
+    ctl.sync_background()
+    group = ctl.set_hold([2], 120)                  # the set point at 200s (135 C) holds for 2:00
+    assert ctl.hold_seconds(group) == 120 and len(group) == 2      # it got an air value of its own too
+    assert q.backgroundEStrings[group[0]] == 'hold=120' and ctl.any_modified()
+    start_roast(ctl, 190)
+    q.TPalarmtimeindex = 5
+    q.ctemp2 = [134.0]
+    q.replayedBackgroundEvents = {0, 1}
+    ctl.watch_hold()
+    assert not ctl.holding()                        # not there yet
+    q.ctemp2 = [135.5]
+    q.replayedBackgroundEvents = {0, 1, 2, 3}       # Artisan fired the set point
+    ctl.watch_hold()
+    assert ctl.holding() and not q.backgroundPlaybackEvents and round(ctl.hold_left()) == 120
+    q.clock = 250
+    q.ctemp2 = [165.0]                              # the roast ran past the set point at 300s (160 C) meanwhile
+    ctl.watch_hold()
+    assert ctl.holding() and aw.slider_calls == []  # nothing is sent during the hold
+    q.clock = 311
+    aw.eventslidervalues = [70, 0, 0, 70]
+    ctl.watch_hold()
+    assert not ctl.holding() and q.backgroundPlaybackEvents
+    assert ('move', 3, 50) in aw.slider_calls       # time is up: the next set point (300s) is executed
+    assert q.replayedBackgroundEvents == {0, 1, 2, 3, 4}             # the one at 400s is still to come
+    assert aw.messages[-1].startswith('定時結束')
+    ctl.watch_hold()
+    assert not ctl.holding()                        # a hold runs only once
+
+def test_takeover_ends_a_hold(ctl:PlaybackController) -> None:
+    q:Any = ctl.aw.qmc
+    ctl.sync_background()
+    ctl.set_hold([2], 60)
+    start_roast(ctl, 205)
+    q.replayedBackgroundEvents = {0, 1, 2, 3}
+    ctl.watch_hold()
+    assert ctl.holding()
+    ctl.toggle()
+    assert not ctl.holding() and not q.backgroundPlaybackEvents      # manual now
+    q.clock = 400
+    ctl.watch_hold()
+    assert not q.backgroundPlaybackEvents                            # and it stays manual
+    ctl.toggle()
+    assert q.backgroundPlaybackEvents
+
+def test_hold_can_be_removed_again(ctl:PlaybackController) -> None:
+    q:Any = ctl.aw.qmc
+    ctl.sync_background()
+    group = ctl.set_hold([4], 30)
+    group = ctl.set_hold(group, 0)
+    assert ctl.hold_seconds(group) == 0 and all('hold' not in x for x in q.backgroundEStrings)
+
+def test_names_differing_between_background_and_setup(ctl:PlaybackController) -> None:
+    q:Any = ctl.aw.qmc
+    q.Betypes[3] = '火電'
+    assert ctl.mismatched_types() == [3]
+    ctl.align_names()
+    assert ctl.mismatched_types() == [] and q.Betypesf(3) == '火力'
+
+def test_after_a_hold_the_next_set_point_runs_even_below_its_temperature(ctl:PlaybackController) -> None:
+    aw:Any = ctl.aw
+    q = aw.qmc
+    q.replayType = 1
+    ctl.sync_background()
+    ctl.set_hold([2], 60)
+    start_roast(ctl, 200)
+    q.TPalarmtimeindex = 5
+    q.ctemp2 = [135.5]
+    q.replayedBackgroundEvents = {0, 1, 2, 3}
+    ctl.watch_hold()
+    q.clock = 261
+    q.ctemp2 = [140.0]                              # far below the 160 C of the next set point
+    aw.eventslidervalues = [70, 0, 0, 70]
+    ctl.watch_hold()
+    assert not ctl.holding() and ('move', 3, 50) in aw.slider_calls and q.replayedBackgroundEvents == {0, 1, 2, 3, 4}
+
+def test_a_hold_on_the_last_set_point_just_ends(ctl:PlaybackController) -> None:
+    q:Any = ctl.aw.qmc
+    ctl.sync_background()
+    group = ctl.set_hold([4], 30)
+    start_roast(ctl, 401)
+    q.replayedBackgroundEvents = set(range(len(q.backgroundEvents)))
+    ctl.watch_hold()
+    assert ctl.holding()
+    q.clock = 432
+    ctl.watch_hold()
+    assert not ctl.holding() and q.backgroundPlaybackEvents and ctl.aw.slider_calls == [] and group

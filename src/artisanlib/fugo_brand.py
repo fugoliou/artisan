@@ -36,7 +36,7 @@ from PyQt6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QMenu, 
 from artisanlib import __version__
 from artisanlib.util import getDataDirectory
 from artisanlib.fugo_fileindex import INDEX_FILENAME, FileIndex
-from artisanlib.fugo_files import brand_file, logo_label, open_file_manager
+from artisanlib.fugo_files import brand_file, install_start_page, logo_label, open_file_manager
 
 if TYPE_CHECKING:
     from artisanlib.main import ApplicationWindow # pylint: disable=unused-import
@@ -336,5 +336,6 @@ def install_brand(aw:'ApplicationWindow') -> None:
         menu.addAction(about)
         _bar.more.setMenu(menu)
         _keep.extend([menu, shortcut, theme, about])
+        install_start_page(aw) # the bean picker instead of Artisan's start page
     except Exception as e: # pylint: disable=broad-except
         _log.exception(e)
