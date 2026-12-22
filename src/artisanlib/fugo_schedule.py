@@ -429,8 +429,8 @@ class SchedulePanel(QDockWidget):
         layout.addWidget(scroll, 1)
         layout.addLayout(row)
         layout.addWidget(self.prepare)
-        body.setMinimumWidth(190)
-        body.setMaximumWidth(240)
+        # no minimum set by hand: one smaller than what the content needs makes the panel overlap the chart
+        body.setMaximumWidth(max(240, body.minimumSizeHint().width()))
         self.setWidget(body)
 
     def summary(self, path:str, separator:str = '\n') -> str:
@@ -781,7 +781,21 @@ def install_schedule(aw:'ApplicationWindow', playback_panel:Any) -> SchedulePane
             plan.attach(target)
         fugo_playback.saved_copy_hook = copied
 
+        def keep_clear() -> None:
+            # Artisan draws its docks without a gap (negative separator margin), which lets a dock on the left
+            # cover the left edge of the chart area: the centre gets that much margin
+            central = aw.centralWidget()
+            if central is None:
+                return
+            overlap = 0
+            if panel.isVisible() and not panel.isFloating() and aw.dockWidgetArea(panel) == Qt.DockWidgetArea.LeftDockWidgetArea:
+                overlap = max(0, min(40, panel.geometry().right() + 1 - central.geometry().x()))
+            margins = central.contentsMargins()
+            if margins.left() != overlap:
+                central.setContentsMargins(overlap, margins.top(), margins.right(), margins.bottom())
+
         def tick() -> None:
+            keep_clear()
             director.tick()
             panel.refresh()
             params.refresh()

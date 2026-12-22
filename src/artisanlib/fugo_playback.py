@@ -1258,6 +1258,7 @@ class PlaybackPanel(QDockWidget):
         layout.addStretch(0) # takes the room while there are no set points to list
         self.body_layout = layout
         body.setMinimumWidth(340)
+        body.setMaximumWidth(400)   # the room beyond goes to the chart
         self.setWidget(body)
 
         # a slider moved by hand is a manual takeover; these Qt signals only fire on user interaction,

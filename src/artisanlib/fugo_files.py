@@ -27,11 +27,11 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Final, TYPE_CHECKING
 
-from PyQt6.QtCore import QDate, QFile, QPointF, QRectF, QTimer, Qt
+from PyQt6.QtCore import QDate, QFile, QPoint, QPointF, QRectF, QTimer, Qt
 from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QGridLayout,
-    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QScrollArea, QStackedWidget,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+    QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QWidgetAction)
 
 from artisanlib.util import deserialize, getDataDirectory
 from artisanlib.fugo_beans import NO_REGION, build_name, group_key, regions as catalogue_regions, suggest_fields
@@ -612,13 +612,14 @@ class FileManagerDialog(QDialog):
         header = QWidget()
         header.setObjectName('header')
         hl = QHBoxLayout(header)
-        hl.setContentsMargins(24, 14, 24, 14)
-        hl.setSpacing(16)
-        hl.addWidget(logo_label('logo-wordmark-navy.png', 30))
+        hl.setContentsMargins(16, 8, 16, 8)
+        hl.setSpacing(12)
+        if not self.embedded:   # on the start page the bar above already shows the logo
+            hl.addWidget(logo_label('logo-wordmark-navy.png', 22))
         title = QLabel('檔案管理')
-        title.setStyleSheet(f'font-size: 22px; font-weight: 600; color: {NAVY};')
+        title.setStyleSheet(f'font-size: 18px; font-weight: 600; color: {NAVY};')
         hl.addWidget(title)
-        hl.addSpacing(16)
+        hl.addSpacing(8)
         self.tab_bg = self._seg('背景曲線', True, True, False)
         self.tab_rec = self._seg('烘焙紀錄', False, False, True)
         self.tab_bg.clicked.connect(lambda _=False: self.set_kind(BACKGROUND))
@@ -658,15 +659,16 @@ class FileManagerDialog(QDialog):
         self.fav_only.setObjectName('chip')
         self.fav_only.setCheckable(True)
         self.fav_only.toggled.connect(lambda _c=False: self.refresh())
-        suggest = QPushButton('整理檔名')
-        suggest.setToolTip('依豆單建議國家，並把檔名改成 國家_豆名_公斤kg')
-        suggest.clicked.connect(self.tidy_names)
-        origins = QPushButton('國家順序')
-        origins.clicked.connect(self.manage_origins)
-        autosave = QPushButton('自動存檔命名')
-        autosave.clicked.connect(self.autosave_naming)
-        folders = QPushButton('資料夾')
-        folders.clicked.connect(self.manage_folders)
+        # things set up once in a while are behind one button, so the row fits a narrow window
+        self.setup_menu = QMenu(self)
+        for text, action in (('整理檔名（依豆單改成 國家_豆名_公斤kg）', self.tidy_names), ('國家順序', self.manage_origins),
+                ('自動存檔命名', self.autosave_naming), ('資料夾', self.manage_folders)):
+            entry = self.setup_menu.addAction(text)
+            if entry is not None:
+                entry.triggered.connect(lambda _=False, a=action: a())
+        setup = QPushButton('設定 ▾')
+        setup.setToolTip('整理檔名、國家順序、自動存檔命名、資料夾')
+        setup.clicked.connect(lambda _=False: self.setup_menu.exec(setup.mapToGlobal(setup.rect().bottomLeft())))
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addWidget(self.search, 1)
@@ -675,9 +677,7 @@ class FileManagerDialog(QDialog):
         row.addWidget(QLabel('到'))
         row.addWidget(self.date_to)
         row.addWidget(self.fav_only)
-        row.addSpacing(12)
-        for b in (suggest, origins, autosave, folders):
-            row.addWidget(b)
+        row.addWidget(setup)
 
         # POS page: bread crumbs and a grid of large buttons
         self.crumbs = QHBoxLayout()
@@ -689,6 +689,7 @@ class FileManagerDialog(QDialog):
         self.tile_grid.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setWidget(self.tile_host)
         self.tile_host.setStyleSheet('background: transparent;')
         self.pos_earlier = QPushButton('◀ 往前排')
@@ -753,7 +754,14 @@ class FileManagerDialog(QDialog):
         ll.addWidget(self.table, 1)
         ll.addLayout(list_foot)
 
+        # texts and the rows of quick buttons must not force the window wider than the screen has room for
+        for label in (self.pos_hint, self.list_hint):
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        for page in (pos_page, list_page):
+            page.setMinimumWidth(0)
+            page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.stack = QStackedWidget()
+        self.stack.setMinimumWidth(330)
         self.stack.addWidget(pos_page)
         self.stack.addWidget(list_page)
         self.stack.setCurrentIndex(0 if self.mode == 'pos' else 1)
@@ -761,28 +769,29 @@ class FileManagerDialog(QDialog):
         # preview card
         card = QWidget()
         card.setObjectName('card')
-        card.setFixedWidth(400)
+        card.setFixedWidth(350)
         cl = QVBoxLayout(card)
-        cl.setContentsMargins(16, 16, 16, 16)
-        cl.setSpacing(10)
+        cl.setContentsMargins(14, 12, 14, 12)
+        cl.setSpacing(8)
         self.p_name = QLabel('')
         self.p_name.setWordWrap(True)
-        self.p_name.setStyleSheet(f'font-size: 20px; font-weight: 600; color: {NAVY};')
+        self.p_name.setStyleSheet(f'font-size: 18px; font-weight: 600; color: {NAVY};')
         self.p_sub = QLabel('')
         self.p_sub.setWordWrap(True)
         self.p_sub.setStyleSheet(f'color: {INK_MUTED}; font-size: 13px;')
         self.curve = CurvePreview()
         self.p_data = QGridLayout()
         self.p_data.setHorizontalSpacing(8)
-        self.p_data.setVerticalSpacing(6)
+        self.p_data.setVerticalSpacing(0)
         self._data_labels:dict[str, QLabel] = {}
         for k, key in enumerate(('入豆溫', '一爆時間', '下豆溫', '發展時間', '烘焙時間', '入豆重量')):
             caption = QLabel(key)
             caption.setStyleSheet(f'color: {INK_MUTED}; font-size: 12px;')
             value = QLabel('--')
-            value.setStyleSheet(f'font-family: {MONO_FONT}; font-size: 18px; font-weight: 600; color: {NAVY};')
-            self.p_data.addWidget(caption, (k // 2) * 2, k % 2)
-            self.p_data.addWidget(value, (k // 2) * 2 + 1, k % 2)
+            value.setStyleSheet(f'font-family: {MONO_FONT}; font-size: 16px; font-weight: 600; color: {NAVY};')
+            # three across, two rows: the key data stays readable in a low window
+            self.p_data.addWidget(caption, (k // 3) * 2, k % 3)
+            self.p_data.addWidget(value, (k // 3) * 2 + 1, k % 3)
             self._data_labels[key] = value
         self.b_apply = QPushButton('設為背景')
         self.b_apply.setObjectName('primary')
@@ -807,27 +816,42 @@ class FileManagerDialog(QDialog):
         self.b_queue = QPushButton('＋ 加入排程')
         self.b_queue.setToolTip('排進今日排程的最後面')
         self.b_queue.clicked.connect(self.queue_selected)
-        actions = QGridLayout()
+        # the two things done every day stand side by side; everything else is behind 「更多操作」
+        main_actions = QHBoxLayout()
+        main_actions.setSpacing(8)
+        main_actions.addWidget(self.b_apply, 3)
+        main_actions.addWidget(self.b_queue, 2)
+        self.b_queue.setStyleSheet('font-size: 15px; font-weight: 600; padding: 12px 6px;')
+        self.more_menu = QMenu(self)
+        more_box = QWidget()
+        actions = QGridLayout(more_box)
+        actions.setContentsMargins(10, 10, 10, 10)
         actions.setSpacing(8)
-        actions.addWidget(self.b_other, 0, 0)
-        actions.addWidget(self.b_fav, 0, 1)
-        actions.addWidget(self.b_origin, 1, 0)
-        actions.addWidget(self.b_kg, 1, 1)
-        actions.addWidget(self.b_rename, 2, 0)
-        actions.addWidget(self.b_move, 2, 1)
-        actions.addWidget(self.b_kind, 3, 0)
-        actions.addWidget(self.b_delete, 3, 1)
+        for k, b in enumerate((self.b_other, self.b_origin, self.b_kg, self.b_rename, self.b_move, self.b_kind, self.b_delete)):
+            b.setMinimumWidth(150)
+            b.clicked.connect(self.more_menu.close)
+            actions.addWidget(b, k // 2, k % 2)
+        more_action = QWidgetAction(self.more_menu)
+        more_action.setDefaultWidget(more_box)
+        self.more_menu.addAction(more_action)
+        self.b_more = QPushButton('更多操作 ▾')
+        self.b_more.setToolTip('開啟檔案、標國家、設公斤數、改名、移到資料夾、移到另一類、刪除')
+        self.b_more.clicked.connect(lambda _=False: self.more_menu.exec(self.b_more.mapToGlobal(self.b_more.rect().topLeft())
+            - QPoint(0, self.more_menu.sizeHint().height())))
+        side_actions = QHBoxLayout()
+        side_actions.setSpacing(8)
+        side_actions.addWidget(self.b_fav, 1)
+        side_actions.addWidget(self.b_more, 1)
         cl.addWidget(self.p_name)
         cl.addWidget(self.p_sub)
-        cl.addWidget(self.curve)
+        cl.addWidget(self.curve, 1)
         cl.addLayout(self.p_data)
-        cl.addStretch(1)
-        cl.addWidget(self.b_apply)
-        cl.addWidget(self.b_queue)
-        cl.addLayout(actions)
+        cl.addLayout(main_actions)
+        cl.addLayout(side_actions)
 
         self.status = QLabel('')
         self.status.setStyleSheet(f'color: {INK_MUTED}; font-size: 12px;')
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         close = QPushButton('不選，直接看曲線' if self.embedded else '關閉')
         close.clicked.connect(self.reject)
         foot = QHBoxLayout()
@@ -835,12 +859,12 @@ class FileManagerDialog(QDialog):
         foot.addWidget(close)
 
         body = QHBoxLayout()
-        body.setSpacing(16)
+        body.setSpacing(12)
         body.addWidget(self.stack, 1)
         body.addWidget(card)
         inner = QVBoxLayout()
-        inner.setContentsMargins(24, 16, 24, 16)
-        inner.setSpacing(12)
+        inner.setContentsMargins(16, 10, 16, 10)
+        inner.setSpacing(8)
         inner.addLayout(row)
         inner.addLayout(body, 1)
         inner.addLayout(foot)
@@ -1017,13 +1041,18 @@ class FileManagerDialog(QDialog):
 
     def _columns(self, tile_width:int) -> int:
         """Tiles per row fitting the width at hand."""
-        return max(2, (self.stack.width() - 8) // tile_width)
+        return max(1, (self.stack.width() - 8) // tile_width)
+
+    def _fit(self, tile_width:int) -> int:
+        """Width of a tile so that the tiles of a row fill it (never wider than the room there is)."""
+        columns = self._columns(tile_width)
+        return max(120, (self.stack.width() - 12 - 12 * (columns - 1)) // columns)
 
     def resizeEvent(self, event:Any) -> None:
         super().resizeEvent(event)
         if not hasattr(self, 'stack') or not hasattr(self, 'entries'):
             return # still being built
-        columns = (self._columns(212), self._columns(262))
+        columns = (self._fit(212), self._fit(262))
         if self.mode == 'pos' and columns != self._laid_out:
             self._laid_out = columns   # only when another number of tiles fits a row
             QTimer.singleShot(0, self.refresh)
@@ -1086,7 +1115,7 @@ class FileManagerDialog(QDialog):
         if files is None:
             self._shown = []
             for k, (text, sub, target) in enumerate(choices):
-                tile = self._tile(text, sub)
+                tile = self._tile(text, sub, self._fit(212))
                 tile.clicked.connect(lambda _=False, t=target: self._go(t[0], t[1], t[2]))
                 self.tile_grid.addWidget(tile, k // self._columns(212), k % self._columns(212))
             if not choices:
@@ -1096,7 +1125,7 @@ class FileManagerDialog(QDialog):
             for k, e in enumerate(files):
                 sub = ' ・ '.join(x for x in ((e.kg_group if e.kg is not None else ''), e.date_text[:10] if self.kind == RECORD else
                     format_seconds(e.meta.get('drop_time'))) if x and x != '--:--')
-                tile = self._tile(('★ ' if e.favourite else '') + e.name.replace('_', ' '), sub, 250, 96)
+                tile = self._tile(('★ ' if e.favourite else '') + e.name.replace('_', ' '), sub, self._fit(262), 84)
                 tile.setCheckable(True)
                 tile.setChecked(e.path in self.selected)
                 tile.setStyleSheet('font-size: 15px;')
