@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from artisanlib.fugo_roastplan import (FINISH, IDLE, RUNNING, WAIT_TEMP, WAIT_TIME, RoastPlan, bean_key, bean_subtitle, bean_title,
+from artisanlib.fugo_roastplan import (FINISH, IDLE, RUNNING, WAIT_TEMP, WAIT_TIME, RoastPlan, bean_key, legacy_key, bean_subtitle, bean_title,
     end_decision)
 
 P:dict[str, Any] = {'end_temp': 204.0, 'dev_time': 90, 'tolerance': 1.0, 'compensation': 15}
@@ -37,14 +37,43 @@ def test_end_rule_single_targets() -> None:
     assert end_decision(190.0, 50, {'end_temp': None, 'dev_time': 90}) == (RUNNING, 40)
     assert end_decision(210.0, 100, {}) == (IDLE, None)
 
-def test_bean_identity() -> None:
+def test_key_is_the_file_name() -> None:
     a = bean_key('/x/衣索比亞_冰山美梨_5kg.alog')
-    assert a == bean_key('C:/y/衣索比亞_冰山美梨_5kg_#556.alog') != bean_key('/x/衣索比亞_冰山美梨_3kg.alog')
-    assert bean_key('/x/冰山_#556.alog') == bean_key('/x/冰山.alog')
-    assert bean_title('/x/衣索比亞_冰山美梨_5kg_#556.alog') == '冰山美梨'
-    assert bean_subtitle('/x/衣索比亞_冰山美梨_5kg_#556.alog') == '衣索比亞・5kg・#556 版'
-    assert bean_subtitle('/x/衣索比亞_冰山美梨_5kg.alog') == '衣索比亞・5kg・原版'
-    assert bean_title('/x/冰山_#556.alog') == '冰山' and bean_subtitle('/x/冰山.alog') == ''
+    assert a == bean_key('C:/y/衣索比亞_冰山美梨_5KG.alog') != bean_key('/x/衣索比亞_冰山美梨_5kg_#556.alog')
+    assert legacy_key('/x/冰山_#556.alog') == legacy_key('/x/冰山.alog')
+
+def test_parameters_travel_inside_the_file(tmp_path:Any) -> None:
+    from artisanlib.util import deserialize, serialize
+    import shutil
+    curve = os.path.join(str(tmp_path), '衣索比亞_冰山美梨_5kg.alog')
+    serialize(curve, {'timex': [0.0, 1.0], 'title': 'x'})
+    plan = RoastPlan(os.path.join(str(tmp_path), 'plan.json'))
+    plan.attach(curve)
+    assert 'fugo_params' not in deserialize(curve)               # nothing set: the file is left alone
+    plan.set_param(bean_key(curve), 'fc_temp', 198.0)
+    plan.set_start(bean_key(curve), '火力', 60)
+    stored = deserialize(curve)
+    assert stored['fugo_params'] == {'fc_temp': 198.0, 'start': {'火力': 60}} and stored['timex'] == [0.0, 1.0]
+    # renamed and opened on a computer that never saw it
+    renamed = os.path.join(str(tmp_path), '新名字.alog')
+    shutil.copy(curve, renamed)
+    other = RoastPlan(os.path.join(str(tmp_path), 'other.json'))
+    other.attach(renamed)
+    assert other.params(bean_key(renamed))['fc_temp'] == 198.0 and other.params(bean_key(renamed))['start'] == {'火力': 60}
+
+def test_a_file_that_lost_its_parameters_gets_them_back_from_the_store(tmp_path:Any) -> None:
+    from artisanlib.util import deserialize, serialize
+    curve = os.path.join(str(tmp_path), '冰山_#556.alog')
+    serialize(curve, {'title': 'x'})
+    plan = RoastPlan(os.path.join(str(tmp_path), 'plan.json'))
+    plan.set_param(legacy_key(curve), 'end_temp', 204.0)         # stored by an earlier version, under the shared key
+    plan.attach(curve)
+    assert plan.params(bean_key(curve))['end_temp'] == 204.0 and deserialize(curve)['fugo_params'] == {'end_temp': 204.0}
+    serialize(curve, {'title': 'saved again by plain Artisan'})
+    again = RoastPlan(os.path.join(str(tmp_path), 'plan.json'))
+    again.attach(curve)
+    assert deserialize(curve)['fugo_params'] == {'end_temp': 204.0}
+
 
 @pytest.fixture
 def plan(tmp_path:Any) -> RoastPlan:

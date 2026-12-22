@@ -22,6 +22,7 @@ import os
 import uuid
 from typing import Any, Final
 
+from artisanlib.util import deserialize, serialize
 from artisanlib.fugo_beans import group_key, parse_name, split_version
 
 _log: Final[logging.Logger] = logging.getLogger(__name__)
@@ -48,9 +49,52 @@ WAIT_TEMP: Final[str] = 'wait_temp'     # time reached, waiting for the temperat
 FINISH: Final[str] = 'finish'
 
 
+FILE_FIELD: Final[str] = 'fugo_params'   # the entry of a profile file holding the parameters of its curve
+
 def bean_key(path:str) -> str:
-    """Identifies the bean of a background file: all versions of one curve share their parameters."""
+    """Identifies a curve file in the store: its file name. The parameters themselves travel inside the file."""
+    return os.path.splitext(os.path.basename(path))[0].lower()
+
+def legacy_key(path:str) -> str:
+    """The key of earlier versions, shared by all versions of one curve: where a file without parameters looks first."""
     return group_key(os.path.splitext(os.path.basename(path))[0])[0]
+
+def read_file_params(path:str) -> dict[str, Any]|None:
+    """The parameters kept inside a curve file, None if it holds none."""
+    try:
+        if os.path.isfile(path):
+            stored = deserialize(path).get(FILE_FIELD)
+            if isinstance(stored, dict):
+                return {k: v for k, v in stored.items() if k in DEFAULTS}
+    except Exception as e: # pylint: disable=broad-except
+        _log.exception(e)
+    return None
+
+def write_file_params(path:str, params:dict[str, Any]) -> bool:
+    """Writes the parameters into the curve file. Only this one entry of the file changes: everything else is
+    written back as read. Written to a file next to it first and swapped in, so a crash cannot leave a broken
+    file behind; the date of the file is kept."""
+    try:
+        if not os.path.isfile(path):
+            return False
+        profile = deserialize(path)
+        if not profile:   # not readable as a profile: left alone
+            return False
+        if profile.get(FILE_FIELD) == params:
+            return True
+        profile[FILE_FIELD] = copy.deepcopy(params)
+        stat = os.stat(path)
+        tmp = path + '.fugo-tmp'
+        serialize(tmp, profile)
+        if deserialize(tmp) != profile:   # must read back as written
+            os.remove(tmp)
+            return False
+        os.replace(tmp, path)
+        os.utime(path, (stat.st_atime, stat.st_mtime))
+        return True
+    except Exception as e: # pylint: disable=broad-except
+        _log.exception(e)
+        return False
 
 def bean_title(path:str) -> str:
     stem = os.path.splitext(os.path.basename(path))[0]
@@ -103,6 +147,7 @@ class RoastPlan:
     def __init__(self, path:str) -> None:
         self.path = path
         self.data:dict[str, Any] = {'version': 1, 'beans': {}, 'queue': [], 'current': None, 'done': {}}
+        self.files:dict[str, str] = {}   # key -> the curve file its parameters are written into
         self.load()
 
     def load(self) -> None:
@@ -148,6 +193,25 @@ class RoastPlan:
             self._beans_on_disk()
             self.data['beans'].setdefault(key, {})[name] = value
             self.save()
+            self._to_file(key)
+
+    def _to_file(self, key:str) -> None:
+        if key in self.files and self.has_params(key):
+            write_file_params(self.files[key], self.data['beans'][key])
+
+    def attach(self, path:str) -> None:
+        """Ties a curve file to its parameters. Those inside the file count; a file without takes what the store
+        holds for it (also under the key of earlier versions) and gets it written into it."""
+        key = bean_key(path)
+        self.files[key] = path
+        inside = read_file_params(path)
+        if inside is not None:
+            if self.data['beans'].get(key) != inside:
+                self.data['beans'][key] = inside
+                self.save()
+            return
+        self.inherit(key, legacy_key(path))
+        self._to_file(key)
 
     def has_params(self, key:str) -> bool:
         return bool(self.data['beans'].get(key))
@@ -158,6 +222,7 @@ class RoastPlan:
             self._beans_on_disk()
             self.data['beans'][key] = copy.deepcopy(self.data['beans'][source])
             self.save()
+            self._to_file(key)
             return True
         return False
 

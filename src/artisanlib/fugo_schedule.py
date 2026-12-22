@@ -95,10 +95,13 @@ class RoastDirector:
         """A curve without parameters of its own takes those of the curve it stems from: a roast record names the
         background it was roasted with. Looked up once per file."""
         key = bean_key(path)
-        if path in self._adopted or self.plan.has_params(key):
+        if path in self._adopted:
             return
         self._adopted.add(path)
         try:
+            self.plan.attach(path)   # the parameters inside the file count; changes are written into it from here on
+            if self.plan.has_params(key):
+                return
             seen = {path}
             source = path
             for _ in range(5):   # the record of a record of ...
@@ -107,6 +110,7 @@ class RoastDirector:
                 if not source or source in seen:
                     return
                 seen.add(source)
+                self.plan.attach(source)
                 if self.plan.inherit(key, bean_key(source)):
                     self.aw.sendmessage(f'這條曲線沿用「{bean_title(source)}」的參數')
                     return
@@ -476,6 +480,8 @@ class SchedulePanel(QDockWidget):
         try:
             queue = self.plan.queue()
             current = self.plan.current()
+            for entry in queue + ([current] if current else []):
+                self.d.adopt_params(str(entry['path']))
             keys = {bean_key(str(i['path'])) for i in queue} | ({bean_key(str(current['path']))} if current else set())
             signature = (tuple((i['id'], i['path']) for i in queue), None if current is None else current['id'], self.picked,
                 tuple(sorted((k, str(self.plan.data['beans'].get(k))) for k in keys)))
@@ -637,6 +643,8 @@ class BeanParams(QWidget):
         try:
             aw = self.aw
             path = self.schedule.shown_path()
+            if path:
+                self.d.adopt_params(path)
             self.key = bean_key(path) if path else ''
             self.setVisible(bool(self.key))
             if not self.key:
@@ -770,6 +778,7 @@ def install_schedule(aw:'ApplicationWindow', playback_panel:Any) -> SchedulePane
 
         def copied(source:str, target:str) -> None:
             plan.inherit(bean_key(target), bean_key(source))
+            plan.attach(target)
         fugo_playback.saved_copy_hook = copied
 
         def tick() -> None:
