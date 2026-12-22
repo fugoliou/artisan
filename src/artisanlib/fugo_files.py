@@ -27,8 +27,8 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Final, TYPE_CHECKING
 
-from PyQt6.QtCore import QDate, QFile, QPoint, QPointF, QRectF, QTimer, Qt
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
+from PyQt6.QtCore import QDate, QFile, QMimeData, QPoint, QPointF, QRectF, QTimer, Qt
+from PyQt6.QtGui import QColor, QDrag, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QGridLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QWidgetAction)
@@ -87,6 +87,55 @@ STYLE: Final[str] = (
     'QMenu { background: #FCFCFA; border: 1px solid #98A1AE; } QMenu::item { padding: 6px 18px; } QMenu::item:selected { background: #BFC5E4; }'
     'QWidget#card { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #FCFCFA,stop:1 #F3F5F3); border: 1px solid #98A1AE; border-radius: 4px; }'
     'QWidget#header { background: transparent; }' + TOOLTIP)
+
+
+CURVE_MIME: Final[str] = 'application/x-fugo-curve'   # a curve file dragged from the picker (its path, UTF-8)
+
+
+class DragTile(QPushButton):
+    """A tile of the picker. One standing for a file can be dragged, e.g. onto the schedule (fugo_schedule.py);
+    a plain tap still selects it."""
+
+    def __init__(self, text:str) -> None:
+        super().__init__(text)
+        self.drag_path:str = ''
+        self._press:QPoint|None = None
+
+    def mousePressEvent(self, event:Any) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press = event.position().toPoint()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event:Any) -> None:
+        if (self.drag_path and self._press is not None and event.buttons() & Qt.MouseButton.LeftButton
+                and (event.position().toPoint() - self._press).manhattanLength() >= QApplication.startDragDistance()):
+            self._press = None
+            self.setDown(False)   # this is a drag, not a tap
+            drag = QDrag(self)
+            drag.setMimeData(curve_mime(self.drag_path))
+            picture = self.grab()
+            if picture.width() > 240:
+                picture = picture.scaledToWidth(240, Qt.TransformationMode.SmoothTransformation)
+            drag.setPixmap(picture)
+            drag.setHotSpot(QPoint(picture.width() // 2, picture.height() // 2))
+            drag.exec(Qt.DropAction.CopyAction)
+            return
+        super().mouseMoveEvent(event)
+
+
+def curve_mime(path:str) -> QMimeData:
+    data = QMimeData()
+    data.setData(CURVE_MIME, path.encode('utf-8'))
+    return data
+
+def dropped_curve(mime:Any) -> str:
+    """Path of the curve file a drag carries; '' if it carries none."""
+    try:
+        if mime is not None and mime.hasFormat(CURVE_MIME):
+            return bytes(mime.data(CURVE_MIME)).decode('utf-8')
+    except Exception: # pylint: disable=broad-except
+        pass
+    return ''
 
 
 def brand_file(name:str) -> str:
@@ -1119,8 +1168,8 @@ class FileManagerDialog(QDialog):
         metrics = QFontMetrics(font)
         return metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, self._fit(262) - 28)
 
-    def _tile(self, text:str, sub:str, width:int = 200, height:int = 110) -> QPushButton:
-        b = QPushButton(f'{text}\n{sub}' if sub else text)
+    def _tile(self, text:str, sub:str, width:int = 200, height:int = 110) -> DragTile:
+        b = DragTile(f'{text}\n{sub}' if sub else text)
         b.setObjectName('tile')
         b.setFixedSize(width, height)
         return b
@@ -1195,6 +1244,7 @@ class FileManagerDialog(QDialog):
                 tile.setChecked(e.path in self.selected)
                 tile.setStyleSheet('font-size: 15px; padding: 2px 6px;')
                 tile.setToolTip(e.name)
+                tile.drag_path = e.path if self.kind == BACKGROUND else ''   # can be dragged onto the schedule
                 tile.clicked.connect(lambda _=False, p=e.path: self._select([p]))
                 self.tile_grid.addWidget(tile, k // self._columns(262), k % self._columns(262))
                 self._tiles[e.path] = tile
@@ -1224,13 +1274,14 @@ class FileManagerDialog(QDialog):
                 tile.setChecked(e.path in self.selected)
                 tile.setStyleSheet('font-size: 17px; padding: 2px 6px;')
                 tile.setToolTip(e.name)
+                tile.drag_path = e.path if self.kind == BACKGROUND else ''   # can be dragged onto the schedule
                 tile.clicked.connect(lambda _=False, p=e.path: self._select([p]))
                 self.tile_grid.addWidget(tile, k // self._columns(262), k % self._columns(262))
                 self._tiles[e.path] = tile
             if not files:
                 self.tile_grid.addWidget(QLabel('沒有符合的檔案'), 0, 0)
         self.pos_hint.setText('括號是跟第一個批次的差異。點一個看曲線，再按右邊的按鈕。' if comparing is not None else
-            ('點檔案看預覽，再按右邊的按鈕。' if files is not None else '點一下往下一層。'))
+            ('點檔案看預覽，再按右邊的按鈕；也可以直接拖到左邊的排程。' if files is not None else '點一下往下一層。'))
         self._update_move_buttons()
 
     def _refresh_list(self, base:list[Entry]) -> None:

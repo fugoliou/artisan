@@ -471,6 +471,7 @@ class SchedulePanel(QDockWidget):
         # no minimum set by hand: one smaller than what the content needs makes the panel overlap the chart
         body.setFixedWidth(194)   # as designed
         self.setWidget(body)
+        self.setAcceptDrops(True)   # a curve dragged from the picker is added to the schedule
         self._corners = corner_frame(body)
 
     def summary(self, path:str, separator:str = '\n') -> str:
@@ -497,6 +498,57 @@ class SchedulePanel(QDockWidget):
         self.picked_card = '' if same else card
         self._signature = None
         self.refresh()
+
+    # ---- a file tile of the picker dropped here (fugo_files.DragTile)
+
+    def _drop_position(self, event:Any) -> int|None:
+        """Where in the queue a drop lands: before the roasts of the card under the pointer, else (None) at the end."""
+        try:
+            point = self.cards_host.mapFrom(self, event.position().toPoint())
+            queue = [str(i['id']) for i in self.plan.queue()]
+            for k in range(self.cards.count()):
+                item = self.cards.itemAt(k)
+                card = item.widget() if item is not None else None
+                if isinstance(card, Card) and card.card_id in queue and point.y() < card.geometry().center().y():
+                    return queue.index(card.card_id)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+        return None
+
+    def _drop_hint(self, on:bool) -> None:
+        if on != bool(self.property('dropping')):
+            self.setProperty('dropping', on)
+            self._signature = None   # the count line shows the hint
+            self.refresh()
+
+    def dragEnterEvent(self, event:Any) -> None:
+        if fugo_files.dropped_curve(event.mimeData()):
+            event.acceptProposedAction()
+            self._drop_hint(True)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event:Any) -> None:
+        if fugo_files.dropped_curve(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragLeaveEvent(self, event:Any) -> None:
+        self._drop_hint(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event:Any) -> None:
+        path = fugo_files.dropped_curve(event.mimeData())
+        if not path:
+            event.ignore()
+            return
+        self.plan.add(path, self._drop_position(event))
+        event.acceptProposedAction()
+        self.setProperty('dropping', False)
+        self._signature = None
+        self.refresh()
+        self.aw.sendmessage(f'已加入排程：{bean_title(path)}')
 
     def picked_group(self) -> dict[str, Any]|None:
         """The group of queued roasts the tapped card stands for (None: nothing tapped, or the roast in progress)."""
@@ -595,7 +647,12 @@ class SchedulePanel(QDockWidget):
             for b in self.tools:
                 b.setEnabled(usable)
             done = self.plan.done_today()
-            self.count.setText(f'今天已完成 {done} 鍋　還有 {len(queue)} 鍋')
+            if self.property('dropping'):
+                self.count.setText('放開就加入排程')
+                self.count.setStyleSheet('font-size: 15px; font-weight: 700; color: #14658A;')
+            else:
+                self.count.setText(f'今天已完成 {done} 鍋　還有 {len(queue)} 鍋')
+                self.count.setStyleSheet('font-size: 14px; color: #3C4766;')
             self.prepare.setEnabled(bool(queue) and not self.d.preparing)
             self.prepare.setText('準備中…' if self.d.preparing else '準備下一鍋')
         except Exception as e: # pylint: disable=broad-except
