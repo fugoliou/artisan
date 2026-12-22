@@ -354,8 +354,9 @@ class PlaybackController:
 
     def set_slider(self, n:int, value:int) -> None:
         """Send a manual value through Artisan's own slider path (records the event and fires the slider action)."""
-        self.user_moved_slider()
         aw = self.aw
+        if aw.qmc.etypesf(n) not in HIDDEN_EVENT_NAMES:
+            self.user_moved_slider()   # the drum is not replayed: setting it is no takeover
         value = max(aw.eventslidermin[n], min(aw.eventslidermax[n], int(value)))
         aw.moveslider(n, value, forceLCDupdate=True)
         aw.sliderReleased(n, force=True)
@@ -1314,7 +1315,9 @@ class PlaybackPanel(QDockWidget):
             self.c.watch_hold()
             self.c.sync_background()
             signature = tuple((n, aw.qmc.etypesf(n), int(aw.eventslidermin[n]), int(aw.eventslidermax[n]))
-                    for n in range(4) if aw.eventslidervisibilities[n] and aw.qmc.etypesf(n) not in HIDDEN_EVENT_NAMES)
+                    for n in range(4) if aw.eventslidervisibilities[n])   # all of them, the drum included
+            if aw.sliderDock.isVisible():
+                aw.sliderDock.setVisible(False)   # Artisan's own sliders on the left are replaced by the rows here
             if signature != self._slider_signature:
                 self._slider_signature = signature
                 self._rebuild_sliders(signature)
