@@ -752,7 +752,7 @@ def step_button(text:str, tip:str) -> QPushButton:
 class SetpointList(QWidget):
     """Requirement 3: the set points of the background curve, listed in the right hand panel.
     One row per set point with time, temperature and the value of each replayed event type.
-    Tap a row to open its controls right below it."""
+    Tap a row: a slim row of − and + opens right below it, one pair under each value."""
 
     def __init__(self, aw:'ApplicationWindow', controller:PlaybackController) -> None:
         super().__init__()
@@ -765,9 +765,6 @@ class SetpointList(QWidget):
         self._editor_row:int = -1
         self._built:tuple[object, ...]|None = None
         self._first_pending:int = -1
-        self._move_label:QLabel|None = None
-        self._hold_label:QLabel|None = None
-        self._spins:dict[int, QSpinBox] = {}
 
         self.title = QLabel('設定點')
         self.title.setStyleSheet(f'font-size: 15px; font-weight: 600; color: {NAVY};')
@@ -848,88 +845,71 @@ class SetpointList(QWidget):
             self.refresh()
 
     def _editor(self, group:list[int]) -> QWidget:
-        """Controls of the selected set point: where it triggers and the values of its events."""
+        """Controls of the selected set point: one slim row right below it, a − and a + under each of its values
+        (keep one pressed to go on counting). Under the column that does not trigger: remove the set point."""
         qmc = self.aw.qmc
         box = QWidget()
         box.setObjectName('fugoSetpointEditor')
         box.setStyleSheet(f'QWidget#fugoSetpointEditor {{ background: #ECEEF6; border: 2px solid {NAVY}; border-top: none;'
             ' border-bottom-left-radius: 8px; border-bottom-right-radius: 8px; }'
-            f'QLabel {{ font-family: {HAN_FONT}; font-size: 15px; font-weight: 400; background: transparent; }}')
-        grid = QGridLayout(box)
-        grid.setContentsMargins(10, 8, 10, 8)
-        grid.setHorizontalSpacing(6)
-        grid.setVerticalSpacing(6)
-        grid.setColumnStretch(0, 1)
-        by_temp = self.c.by_temperature()
-        step, unit, name = (TEMP_STEP, '度', '溫度') if by_temp else (TIME_STEP, '秒', '時間')
-        minus = step_button('−', f'{name}減 {step} {unit}')
-        plus = step_button('+', f'{name}加 {step} {unit}')
-        minus.clicked.connect(lambda _=False: self._move(-step, by_temp))
-        plus.clicked.connect(lambda _=False: self._move(step, by_temp))
-        self._move_label = QLabel('')
-        self._move_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._move_label.setMinimumWidth(72)
-        self._move_label.setStyleSheet(f'font-family: {MONO_FONT}; font-size: 20px; font-weight: 600; color: {NAVY};')
-        grid.addWidget(QLabel(name), 0, 0)
-        grid.addWidget(minus, 0, 1)
-        grid.addWidget(self._move_label, 0, 2)
-        grid.addWidget(plus, 0, 3)
-        self._spins = {}
-        own = {qmc.backgroundEtypes[i]: i for i in group}
-        sample = qmc.backgroundEvents[group[0]]
-        row = 0
-        for row, etype in enumerate(self.c.editable_types(), start=1):
-            # every type can be set at every set point; one the set point does not change yet shows the value in force
-            label = qmc.Betypesf(etype)
-            v_minus = step_button('−', f'{label}減 {VALUE_STEP}')
-            v_plus = step_button('+', f'{label}加 {VALUE_STEP}')
-            spin = QSpinBox()
-            spin.setRange(int(self.aw.eventslidermin[etype]), int(self.aw.eventslidermax[etype]))
-            spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-            spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            spin.setKeyboardTracking(False)
-            spin.setAccessibleName(label)
-            spin.setValue(self.c.event_value(own[etype]) if etype in own else self.c.carried_value(sample, etype))
-            spin.valueChanged.connect(lambda v, t=etype: self._set_type_value(t, v))
-            v_minus.clicked.connect(lambda _=False, sp=spin: sp.setValue(sp.value() - VALUE_STEP))
-            v_plus.clicked.connect(lambda _=False, sp=spin: sp.setValue(sp.value() + VALUE_STEP))
-            grid.addWidget(QLabel(label), row, 0)
-            grid.addWidget(v_minus, row, 1)
-            grid.addWidget(spin, row, 2)
-            grid.addWidget(v_plus, row, 3)
-            self._spins[etype] = spin
-        h_minus = step_button('−', f'定時減 {HOLD_STEP} 秒')
-        h_plus = step_button('+', f'定時加 {HOLD_STEP} 秒')
-        h_minus.clicked.connect(lambda _=False: self._change_hold(-HOLD_STEP))
-        h_plus.clicked.connect(lambda _=False: self._change_hold(HOLD_STEP))
-        self._hold_label = QLabel('')
-        self._hold_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._hold_label.setStyleSheet(f'font-family: {MONO_FONT}; font-size: 20px; font-weight: 600; color: {NAVY};')
-        hold_name = QLabel('定時')
-        hold_name.setToolTip('到這個設定點後，固定用這組數值這麼久；這段時間不看溫度，時間一到就直接執行下一個設定點。')
-        grid.addWidget(hold_name, row + 1, 0)
-        grid.addWidget(h_minus, row + 1, 1)
-        grid.addWidget(self._hold_label, row + 1, 2)
-        grid.addWidget(h_plus, row + 1, 3)
-        remove = QPushButton('刪除這個設定點')
-        remove.setStyleSheet('color: #A63A3A; font-size: 13px; padding: 4px 10px;')
-        remove.setToolTip('這個設定點不再執行；按「全部還原」可以拿回來')
+            'QPushButton { min-width: 26px; max-width: 34px; min-height: 26px; max-height: 26px; padding: 0; font-size: 17px;'
+            f' font-weight: 600; color: {NAVY}; background: #FFFFFF; border: 1px solid rgba(32,39,94,0.28); border-radius: 6px; }}'
+            'QPushButton:pressed { background: #D3F0FA; }'
+            'QPushButton#remove { max-width: 60px; font-size: 13px; font-weight: 400; color: #A63A3A; }')
+        row = QHBoxLayout(box)
+        row.setContentsMargins(2, 2, 2, 4)
+        row.setSpacing(0)
+
+        def pair(name:str, step:int, unit:str, action:Any) -> QWidget:
+            cell = QWidget()
+            line = QHBoxLayout(cell)
+            line.setContentsMargins(1, 0, 1, 0)
+            line.setSpacing(3)
+            for text, delta, word in (('−', -step, '減'), ('+', step, '加')):
+                b = QPushButton(text)
+                b.setToolTip(f'{name}{word} {step}{unit}')
+                b.setAccessibleName(f'{name}{word} {step}{unit}')
+                b.setAutoRepeat(True)
+                b.setAutoRepeatDelay(400)
+                b.setAutoRepeatInterval(90)
+                b.clicked.connect(lambda _=False, d=delta: action(d))
+                line.addWidget(b)
+            return cell
+
+        remove = QPushButton('刪除')
+        remove.setObjectName('remove')
+        remove.setToolTip('刪除這個設定點：它不再執行；按「全部還原」可以拿回來')
         remove.clicked.connect(lambda _=False: self._delete())
-        grid.addWidget(remove, row + 2, 0, 1, 4)
+        by_temp = self.c.by_temperature()
+        trigger = (pair('溫度', TEMP_STEP, ' 度', lambda d: self._move(d, True)) if by_temp
+            else pair('時間', TIME_STEP, ' 秒', lambda d: self._move(d, False)))
+        cells:list[QWidget] = [remove, trigger] if by_temp else [trigger, remove]
+        for etype in self.c.editable_types():
+            cells.append(pair(qmc.Betypesf(etype), 1, '', lambda d, t=etype: self._bump(t, d)))
+        cells.append(pair('定時', HOLD_STEP, ' 秒', self._change_hold))
+        for cell in cells:
+            row.addWidget(cell, 1, Qt.AlignmentFlag.AlignCenter)
         return box
+
+    def _bump(self, etype:int, delta:int) -> None:
+        group = self._selected_group()
+        if not group:
+            return
+        qmc = self.aw.qmc
+        own = {qmc.backgroundEtypes[i]: i for i in group}
+        value = self.c.event_value(own[etype]) if etype in own else self.c.carried_value(qmc.backgroundEvents[group[0]], etype)
+        value = max(int(self.aw.eventslidermin[etype]), min(int(self.aw.eventslidermax[etype]), value + delta))
+        self._set_type_value(etype, value)
 
     def _rebuild(self) -> None:
         qmc = self.aw.qmc
         self._types = self.c.editable_types()
-        self._with_hold = any(self.c.hold_seconds(g) > 0 for g in self._groups)
+        self._with_hold = True   # the hold column is always there: its − and + sit under it
         pos = self._selected_pos()
         group = self._groups[pos] if pos is not None else []
         if group and any(self.c.executed(i) for i in group):
             pos, group, self._selected = None, [], None   # done: nothing left to change
         self._editor_row = pos + 1 if pos is not None else -1
-        self._move_label = None
-        self._hold_label = None
-        self._spins = {}
         scroll = self.table.verticalScrollBar()
         position = scroll.value() if scroll is not None else 0
         self.table.clearSpans()
@@ -942,7 +922,7 @@ class SetpointList(QWidget):
                 editor = self._editor(group)
                 self.table.setSpan(row, 0, 1, self.table.columnCount())
                 self.table.setCellWidget(row, 0, editor)
-                self.table.setRowHeight(row, editor.sizeHint().height())
+                self.table.setRowHeight(row, 36)
             else:
                 self.table.setRowHeight(row, 34)
                 for col in range(self.table.columnCount()):
@@ -966,8 +946,6 @@ class SetpointList(QWidget):
         qmc = self.aw.qmc
         sample = qmc.backgroundEvents[group[0]]
         own = {qmc.backgroundEtypes[i]: i for i in group}
-        if etype not in own and value == self.c.carried_value(sample, etype):
-            return
         i = self.c.ensure_event(sample, etype)   # may add the event, which renumbers the events
         self._selected = i
         self._groups = []                        # indices changed: build the list anew
@@ -1075,14 +1053,6 @@ class SetpointList(QWidget):
                     else:
                         item.setForeground(QColor('#B3B8C7' if (done or not is_own) else INK))
                         item.setBackground(QColor('#F4F6F7' if done else (CYAN_100 if changed else '#FFFFFF')))
-            if self._move_label is not None and selected_pos is not None:
-                first = self._groups[selected_pos][0]
-                temp = self.c.event_temp(first)
-                self._move_label.setText(('--' if temp is None else f'{temp:.0f}°') if self.c.by_temperature()
-                    else format_time(self.c.event_time(first)))
-            if self._hold_label is not None and selected_pos is not None:
-                hold = self.c.hold_seconds(self._groups[selected_pos])
-                self._hold_label.setText(format_time(hold) if hold else '不定時')
             if first_pending != self._first_pending:
                 self._first_pending = first_pending
                 if first_pending >= 0 and selected_pos is None:
