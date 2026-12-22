@@ -28,6 +28,10 @@ class FakeQmc:
         self.backgroundpath = ''
         self.backgroundPlaybackEvents = True
         self.replayedBackgroundEvents:set[int] = set()
+        self.specialevents:list[int] = []
+        self.specialeventstype:list[int] = []
+        self.specialeventsStrings:list[str] = []
+        self.timex:list[float] = []
         self.beepedBackgroundEvents:set[int] = set()
         self.Betypes = ['風量', '滾筒', '風門', '火力', '--']
         self.specialeventplayback = [True, False, False, True]
@@ -419,3 +423,52 @@ def test_old_name_of_the_fire_is_unified_on_load(ctl:PlaybackController) -> None
     q.backgroundprofile = {'another': 1}  # as if this background just got loaded
     ctl.sync_background()
     assert q.Betypesf(3) == '火力' and ctl.mismatched_types() == [0]
+
+# -- deleting set points, saving ---------------------------------------------------------------------
+
+def test_delete_a_set_point_and_restore_it(ctl:PlaybackController) -> None:
+    q:Any = ctl.aw.qmc
+    ctl.sync_background()
+    ctl.delete_group([2])                            # the fire change at 200s
+    assert q.backgroundEvents == [100, 100, 300, 400] and q.backgroundEtypes == [0, 3, 3, 0]
+    assert ctl.any_modified() and ctl.groups() == [[0, 1], [2], [3]]
+    ctl.restore_all()
+    assert q.backgroundEvents == [100, 100, 200, 300, 400] and q.backgroundEvalues == [8.0, 10.0, 8.0, 6.0, 9.0]
+    assert not ctl.any_modified()
+
+def test_an_executed_set_point_cannot_be_deleted(ctl:PlaybackController) -> None:
+    q:Any = ctl.aw.qmc
+    ctl.sync_background()
+    start_roast(ctl, 250)
+    ctl.delete_group([2])
+    assert len(q.backgroundEvents) == 5
+    ctl.delete_group([3])                            # still to come
+    assert q.backgroundEvents == [100, 100, 200, 400]
+
+def test_saved_copy_holds_deletions_and_hold_times(ctl:PlaybackController, tmp_path:Any) -> None:
+    q:Any = ctl.aw.qmc
+    source = os.path.join(str(tmp_path), '冰山.alog')
+    serialize(source, {'specialevents': [100, 100, 200, 300, 400], 'specialeventstype': [0, 3, 3, 3, 0],
+        'specialeventsvalue': [8.0, 10.0, 8.0, 6.0, 9.0], 'specialeventsStrings': [''] * 5, 'roastUUID': 'x'})
+    q.backgroundpath = source
+    ctl.sync_background()
+    ctl.delete_group([3])
+    ctl.set_hold([2], 120)
+    target = os.path.join(str(tmp_path), '冰山_新.alog')
+    assert ctl.save_modified_background(target) == target
+    saved = deserialize(target)
+    assert saved['specialevents'] == [100, 100, 200, 200, 400] and saved['specialeventstype'] == [0, 3, 3, 0, 0]
+    assert 'hold=120' in saved['specialeventsStrings']
+    assert deserialize(source)['specialevents'] == [100, 100, 200, 300, 400]
+
+def test_the_roast_being_recorded_notes_the_hold(ctl:PlaybackController) -> None:
+    q:Any = ctl.aw.qmc
+    ctl.sync_background()
+    ctl.set_hold([2], 60)
+    start_roast(ctl, 205)
+    q.timex = [float(i) for i in range(206)]
+    q.specialevents, q.specialeventstype, q.specialeventsStrings = [100, 204], [0, 3], ['', '']
+    q.replayedBackgroundEvents = {0, 1, 2, 3}
+    ctl.watch_hold()
+    ctl.watch_hold()
+    assert q.specialeventsStrings == ['', 'hold=60']

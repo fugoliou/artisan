@@ -37,7 +37,7 @@ from typing import Any, Final, TYPE_CHECKING
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QAbstractItemView, QBoxLayout, QDockWidget, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-    QPushButton, QSizePolicy, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+    QFileDialog, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from artisanlib.fugo_beans import parse_name, split_version
 from artisanlib.util import deserialize, serialize, decodeLocalStrict, encodeLocalStrict
@@ -123,6 +123,8 @@ class PlaybackController:
         self._tp_idx:int = 0
         self._was_start:bool = False
         self.orig_strings:list[str] = []
+        self.deleted:list[tuple[int, int, float, str]] = []   # original events removed: sample, type, value, description
+        self._fg_hold:tuple[set[int], int, int]|None = None   # hold still to be noted in the roast being recorded
         self._hold_until:float|None = None     # roast clock (seconds) at which the running hold ends
         self._hold_sample:int = -1             # background sample of the set point being held
         self._hold_done:set[int] = set()       # samples of the set points whose hold was started or skipped
@@ -230,6 +232,21 @@ class PlaybackController:
         self.aw.sendmessage('定時結束：直接執行下一個設定點' + (f'（{"、".join(changed)}）' if changed else '') +
             f'，之後依{self.replay_mode()}繼續')
 
+    def note_hold_in_roast(self) -> None:
+        """Writes hold=<seconds> into the description of the event the held set point produced in the running roast."""
+        if self._fg_hold is None:
+            return
+        qmc = self.aw.qmc
+        types, seconds, since = self._fg_hold
+        for k in range(len(qmc.specialevents) - 1, -1, -1):
+            if qmc.specialevents[k] < since:
+                break
+            if qmc.specialeventstype[k] in types and k < len(qmc.specialeventsStrings):
+                text = _HOLD_TAG.sub('', str(qmc.specialeventsStrings[k])).strip()
+                qmc.specialeventsStrings[k] = f'{text} hold={seconds}'.strip()
+                self._fg_hold = None
+                break
+
     def holding(self) -> bool:
         return self._hold_until is not None
 
@@ -245,6 +262,7 @@ class PlaybackController:
                 self._hold_until = None
                 self._hold_done = set()
             elif self._hold_until is not None:
+                self.note_hold_in_roast()
                 if self.now() >= self._hold_until:
                     self.finish_hold()
             elif self.is_playing():
@@ -255,6 +273,8 @@ class PlaybackController:
                         self._hold_done.add(sample)
                         self._hold_until = self.now() + seconds
                         self._hold_sample = sample
+                        # the roast being recorded notes the hold too, so it is there when this roast serves as background
+                        self._fg_hold = ({int(qmc.backgroundEtypes[i]) for i in group}, seconds, max(0, len(qmc.timex) - 4))
                         qmc.turn_playback_event_OFF()
                         self._paused_by_us = True # so playback is on again for the next roast whatever happens
                         self.aw.updatePlaybackIndicatorSignal.emit()
@@ -348,6 +368,7 @@ class PlaybackController:
             self.orig_events = [int(e) for e in qmc.backgroundEvents]
             self.orig_values = [float(v) for v in qmc.backgroundEvalues]
             self.orig_strings = [str(x) for x in qmc.backgroundEStrings]
+            self.deleted = []
             self.unify_names()
             return True
         return False
@@ -387,17 +408,30 @@ class PlaybackController:
         for i in range(len(qmc.backgroundEvents)):
             if qmc.backgroundEvents[i] == sample and qmc.backgroundEtypes[i] == etype:
                 return i
-        value = self.carried_value(sample, etype)
+        return self._insert(sample, etype, qmc.eventsExternal2InternalValue(self.carried_value(sample, etype)), '', original=False)
+
+    def _insert(self, sample:int, etype:int, value:float, text:str, original:bool) -> int:
+        qmc = self.aw.qmc
         pos = bisect.bisect_right([int(e) for e in qmc.backgroundEvents], sample)
         qmc.backgroundEvents.insert(pos, sample)
         qmc.backgroundEtypes.insert(pos, etype)
-        qmc.backgroundEvalues.insert(pos, qmc.eventsExternal2InternalValue(value))
-        qmc.backgroundEStrings.insert(pos, '')
-        self.orig_events.insert(pos, -1) # -1: not part of the original background
-        self.orig_values.insert(pos, 0.0)
-        self.orig_strings.insert(pos, '')
+        qmc.backgroundEvalues.insert(pos, value)
+        qmc.backgroundEStrings.insert(pos, text)
+        self.orig_events.insert(pos, sample if original else -1) # -1: not part of the original background
+        self.orig_values.insert(pos, value if original else 0.0)
+        self.orig_strings.insert(pos, text if original else '')
         self._remap(lambda i: i + 1 if i >= pos else i)
         return pos
+
+    def delete_group(self, group:Sequence[int]) -> None:
+        """Removes a set point that was not executed yet. 全部還原 brings it back."""
+        if not group or any(self.executed(i) for i in group):
+            return
+        qmc = self.aw.qmc
+        for i in sorted(group, reverse=True):
+            if i < len(self.orig_events) and self.orig_events[i] >= 0:
+                self.deleted.append((self.orig_events[i], int(qmc.backgroundEtypes[i]), self.orig_values[i], self.orig_strings[i]))
+            self._remove_event(i)
 
     def _remove_event(self, pos:int) -> None:
         qmc = self.aw.qmc
@@ -418,6 +452,11 @@ class PlaybackController:
                 qmc.backgroundEvents[i] = self.orig_events[i]
                 qmc.backgroundEvalues[i] = self.orig_values[i]
                 qmc.backgroundEStrings[i] = self.orig_strings[i]
+        for sample, etype, value, text in sorted(self.deleted):
+            pos = self._insert(sample, etype, value, text, original=True)
+            if keep_executed and qmc.flagstart and self.index_passed(sample):
+                qmc.replayedBackgroundEvents.add(pos)   # the roast is past it: it must not fire now
+        self.deleted = []
 
     def charge_time(self) -> float:
         qmc = self.aw.qmc
@@ -506,7 +545,7 @@ class PlaybackController:
                 or str(qmc.backgroundEStrings[i]) != self.orig_strings[i]))
 
     def any_modified(self) -> bool:
-        return any(self.modified(i) for i in range(min(len(self.orig_events), len(self.aw.qmc.backgroundEvents))))
+        return bool(self.deleted) or any(self.modified(i) for i in range(min(len(self.orig_events), len(self.aw.qmc.backgroundEvents))))
 
     def original_text(self, i:int) -> str:
         qmc = self.aw.qmc
@@ -630,10 +669,12 @@ class PlaybackController:
             n += 1
         return candidate
 
-    def save_modified_background(self) -> str|None:
-        """Writes a copy of the background profile holding the modified events. The original file is never touched."""
+    def save_modified_background(self, target:str|None = None) -> str|None:
+        """Writes a copy of the background profile holding the set points as they are now: changed, added and
+        removed ones and the hold times. The original file is never touched."""
         qmc = self.aw.qmc
-        target = self.modified_background_path()
+        if target is None:
+            target = self.modified_background_path()
         if target is None:
             return None
         profile = deserialize(str(qmc.backgroundpath))
@@ -734,12 +775,16 @@ class SetpointList(QWidget):
             f' color: {INK_MUTED}; font-family: {HAN_FONT}; font-size: 12px; }}')
         self.table.cellClicked.connect(self._clicked)
 
-        self.legend = QLabel('灰＝已執行　藍底＝改過　定時＝這段只看時間')
+        self.legend = QLabel('灰＝已執行　藍底＝改過')
         self.legend.setStyleSheet(f'font-size: 12px; color: {INK_MUTED};')
         self.restore = QPushButton('全部還原')
         self.restore.clicked.connect(self._restore_all)
         foot = QHBoxLayout()
         foot.addWidget(self.legend, 1)
+        self.save_as = QPushButton('另存曲線')
+        self.save_as.setToolTip('把現在的設定點（修改、刪除、定時）存成一個新的背景曲線檔')
+        self.save_as.clicked.connect(lambda _=False: self._save_as())
+        foot.addWidget(self.save_as)
         foot.addWidget(self.restore)
 
         layout = QVBoxLayout(self)
@@ -843,6 +888,11 @@ class SetpointList(QWidget):
         grid.addWidget(h_minus, row + 1, 1)
         grid.addWidget(self._hold_label, row + 1, 2)
         grid.addWidget(h_plus, row + 1, 3)
+        remove = QPushButton('刪除這個設定點')
+        remove.setStyleSheet('color: #A63A3A; font-size: 13px; padding: 4px 10px;')
+        remove.setToolTip('這個設定點不再執行；按「全部還原」可以拿回來')
+        remove.clicked.connect(lambda _=False: self._delete())
+        grid.addWidget(remove, row + 2, 0, 1, 4)
         return box
 
     def _rebuild(self) -> None:
@@ -901,6 +951,37 @@ class SetpointList(QWidget):
         self._built = None
         self.c.set_event_value(i, value)
         self._redraw_timer.start()
+        self.refresh()
+
+    def _delete(self) -> None:
+        self.c.delete_group(self._selected_group())
+        self._selected = None
+        self._groups = []
+        self._built = None
+        self._redraw_timer.start()
+        self.refresh()
+
+    def _save_as(self) -> None:
+        """Saves the set points as they are now (changes, deletions, hold times) as a background curve of its own."""
+        suggestion = self.c.modified_background_path()
+        if suggestion is None:
+            QMessageBox.information(self, '另存曲線', '找不到目前的背景曲線檔，無法另存。')
+            return
+        target, _filter = QFileDialog.getSaveFileName(self, '另存曲線', suggestion, 'Artisan (*.alog)')
+        if not target:
+            return
+        if not target.lower().endswith('.alog'):
+            target += '.alog'
+        if os.path.abspath(target) == os.path.abspath(str(self.aw.qmc.backgroundpath)):
+            QMessageBox.information(self, '另存曲線', '請用另一個檔名，原本的曲線檔不會被覆蓋。')
+            return
+        saved = self.c.save_modified_background(target)
+        if saved is None:
+            QMessageBox.warning(self, '另存曲線', '另存失敗。')
+            return
+        self.aw.sendmessage(f'設定點已另存為背景曲線：{os.path.basename(saved)}')
+        if not self.aw.qmc.flagstart:
+            self.aw.loadbackgroundRedraw(saved, False, True)   # go on with the saved curve
         self.refresh()
 
     def _change_hold(self, delta:int) -> None:
