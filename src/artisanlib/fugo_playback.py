@@ -370,8 +370,31 @@ class PlaybackController:
             self.orig_strings = [str(x) for x in qmc.backgroundEStrings]
             self.deleted = []
             self.unify_names()
+            if self.fill_all:
+                self.fill_set_points()
             return True
         return False
+
+    fill_all:bool = True
+
+    def fill_set_points(self) -> int:
+        """Every set point gets a value of its own for every type (the one in force there), so that each can be set
+        without regard to the set points before it. A type without any earlier value stays open. The values filled in
+        are part of the baseline: they do not count as modifications. Returns the number of values added."""
+        qmc = self.aw.qmc
+        types = self.editable_types()
+        added = 0
+        for sample in sorted({int(qmc.backgroundEvents[i]) for i in self.event_rows()}):
+            for etype in types:
+                events = [i for i in range(len(qmc.backgroundEvents)) if qmc.backgroundEtypes[i] == etype]
+                if any(qmc.backgroundEvents[i] == sample for i in events):
+                    continue
+                before = [i for i in events if qmc.backgroundEvents[i] < sample]
+                if before:
+                    last = max(before, key=lambda i: (qmc.backgroundEvents[i], i))
+                    self._insert(sample, etype, float(qmc.backgroundEvalues[last]), '', original=True)
+                    added += 1
+        return added
 
     def event_rows(self) -> list[int]:
         """Indices of the background events listed for editing: those of the event types set up for playback."""

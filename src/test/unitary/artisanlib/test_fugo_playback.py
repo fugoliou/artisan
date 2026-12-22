@@ -92,6 +92,7 @@ class FakeWindow:
 @pytest.fixture
 def ctl() -> PlaybackController:
     c = PlaybackController(FakeWindow()) # type: ignore[arg-type]
+    c.fill_all = False   # the tests below work on the bare events; filling is tested on its own
     c.sync_background()
     return c
 
@@ -472,3 +473,16 @@ def test_the_roast_being_recorded_notes_the_hold(ctl:PlaybackController) -> None
     ctl.watch_hold()
     ctl.watch_hold()
     assert q.specialeventsStrings == ['', 'hold=60']
+
+def test_every_set_point_gets_every_value(ctl:PlaybackController) -> None:
+    q:Any = ctl.aw.qmc
+    ctl.fill_all = True
+    q.backgroundprofile = {'again': 1}
+    assert ctl.sync_background()
+    # air (0) and fire (3) at every set point; 200 and 300 get the air of 100, 400 gets the fire of 300
+    assert q.backgroundEvents == [100, 100, 200, 200, 300, 300, 400, 400]
+    assert sorted(zip(q.backgroundEvents, q.backgroundEtypes, q.backgroundEvalues)) == [(100, 0, 8.0), (100, 3, 10.0),
+        (200, 0, 8.0), (200, 3, 8.0), (300, 0, 8.0), (300, 3, 6.0), (400, 0, 9.0), (400, 3, 6.0)]
+    assert not ctl.any_modified() and not ctl.sync_background()
+    ctl.set_event_value(0, 50)                       # the first air value changes: the later set points keep theirs
+    assert [ctl.event_value(i) for i in range(8) if q.backgroundEtypes[i] == 0][1:] == [70, 70, 80]
