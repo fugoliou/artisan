@@ -34,7 +34,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboB
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QWidgetAction)
 
 from artisanlib.util import deserialize, getDataDirectory
-from artisanlib.fugo_beans import NO_REGION, build_name, group_key, parse_name, regions as catalogue_regions, suggest_fields
+from artisanlib.fugo_beans import NO_REGION, build_name, group_key, parse_name, split_version, regions as catalogue_regions, suggest_fields
 from artisanlib.fugo_fileindex import (BACKGROUND, INDEX_FILENAME, NO_KG, RECORD, UNTAGGED, FileIndex, curve_points, extract_meta,
     format_seconds, kg_label, kg_sort_key, norm)
 
@@ -573,6 +573,7 @@ class FileManagerDialog(QDialog):
         self.pos_origin:str|None = None      # POS drill down: country, region, kg
         self.pos_region:str|None = None
         self.pos_kg:str|None = None
+        self.pos_bean:str|None = None   # a bean with several batches/versions is opened: its files are compared
         self.list_origins:set[str] = set()   # list quick buttons
         self.list_regions:set[str] = set()
         self.list_kgs:set[str] = set()
@@ -695,6 +696,11 @@ class FileManagerDialog(QDialog):
         self.pos_hint.setStyleSheet(f'color: #3C4766; font-size: 13px;')
         pos_foot = QHBoxLayout()
         pos_foot.addWidget(self.pos_hint, 1)
+        self.pos_delete = QPushButton('刪除')
+        self.pos_delete.setObjectName('danger')
+        self.pos_delete.setToolTip('把點選的檔案丟到資源回收筒（會先問一次）')
+        self.pos_delete.clicked.connect(self.delete_selected)
+        pos_foot.addWidget(self.pos_delete)
         pos_foot.addWidget(self.pos_earlier)
         pos_foot.addWidget(self.pos_later)
         pos_page = QWidget()
@@ -980,6 +986,7 @@ class FileManagerDialog(QDialog):
         self.tab_bg.setChecked(kind == BACKGROUND)
         self.tab_rec.setChecked(kind == RECORD)
         self.pos_origin = self.pos_region = self.pos_kg = None
+        self.pos_bean = None
         self.list_origins.clear()
         self.list_regions.clear()
         self.list_kgs.clear()
@@ -1054,16 +1061,58 @@ class FileManagerDialog(QDialog):
 
     def _go(self, origin:str|None, region:str|None = None, kg:str|None = None) -> None:
         self.pos_origin, self.pos_region, self.pos_kg = origin, region, kg
+        self.pos_bean = None
         self.selected = []
         self.refresh()
 
-    def _tile_name(self, e:Entry, full:bool) -> str:
+    def _open_bean(self, key:str) -> None:
+        self.pos_bean = key
+        self.selected = []
+        self.refresh()
+
+    @staticmethod
+    def _delta(value:Any, reference:Any, as_time:bool) -> str:
+        """Difference to the reference batch, in brackets; '' if the same or unknown."""
+        try:
+            if value is None or reference is None:
+                return ''
+            d = float(value) - float(reference)
+            if as_time:
+                d = round(d)
+                return '' if d == 0 else f"（{'+' if d > 0 else '−'}{abs(d) // 60:d}:{abs(d) % 60:02d}）"
+            d = round(d, 1)
+            return '' if d == 0 else f"（{'+' if d > 0 else '−'}{abs(d):g}°）"
+        except Exception: # pylint: disable=broad-except
+            return ''
+
+    def _batch_text(self, e:Entry, reference:Entry|None) -> str:
+        """What the tile of one batch of a bean shows: which batch, when, and the values that tell batches apart.
+        Behind a value, in brackets, how far it is from the first batch of the list."""
+        parsed = parse_name(e.name)
+        version = str(parsed['version']) if parsed is not None else split_version(e.name)[1]
+        m = e.meta
+        r = reference.meta if reference is not None and reference is not e else {}
+        def temp(key:str) -> str:
+            v = m.get(key)
+            return '--' if v is None else f'{float(v):.1f}°' + self._delta(v, r.get(key), False)
+        def clock(key:str) -> str:
+            v = m.get(key)
+            return format_seconds(v) + (self._delta(v, r.get(key), True) if v else '')
+        return '\n'.join([
+            ('★ ' if e.favourite else '') + (version or '原版') + '　' + e.date_text[:10],
+            f"入豆 {temp('charge_bt')}　一爆 {clock('fcs')}",
+            f"下豆 {temp('drop_bt')}　總 {clock('drop_time')}",
+            f"發展 {clock('dev')}"])
+
+    def _tile_name(self, e:Entry, full:bool, bean_only:bool = False) -> str:
         """What a file tile shows: below a country and a weight only the bean (and version), cut with … if too long."""
         name = e.name.replace('_', ' ')
         if not full:
             parsed = parse_name(e.name)
             if parsed is not None:
-                name = ' '.join(x for x in (str(parsed['bean']), str(parsed['version'])) if x)
+                name = ' '.join(x for x in (str(parsed['bean']), '' if bean_only else str(parsed['version'])) if x)
+            elif bean_only:
+                name = split_version(e.name)[0].replace('_', ' ')
         font = QFont(self.font())
         font.setPixelSize(17)
         font.setWeight(QFont.Weight.DemiBold)
@@ -1084,6 +1133,8 @@ class FileManagerDialog(QDialog):
         searching = bool(self.search.text().strip()) or self.fav_only.isChecked() or self.date_on.isChecked()
         choices:list[tuple[str, str, tuple[str|None, str|None, str|None]]] = []   # buttons of a level: text, sub text, target
         files:list[Entry]|None = None
+        batches:dict[str, list[Entry]] = {}
+        comparing:list[Entry]|None = None
         if searching:
             self._crumb('搜尋結果', False, (None, None, None))   # a search shows its hits directly, whatever the level
             files = base
@@ -1117,8 +1168,16 @@ class FileManagerDialog(QDialog):
                     for g in kg_choices:
                         choices.append((g, f'{sum(1 for e in in_region if e.kg_group == g)} 個', (self.pos_origin, region, g)))
                 else:
-                    self._crumb(kg, False, (self.pos_origin, region, kg))
                     files = [e for e in in_region if e.kg_group == kg]
+                    # the batches/versions of one bean are one button; tapped, they are shown side by side
+                    for e in files:
+                        batches.setdefault(group_key(e.name)[0], []).append(e)
+                    if self.pos_bean is not None and len(batches.get(self.pos_bean, [])) < 2:
+                        self.pos_bean = None   # the last but one batch was deleted or moved
+                    self._crumb(kg, self.pos_bean is not None, (self.pos_origin, region, kg))
+                    if self.pos_bean is not None:
+                        comparing = batches[self.pos_bean]
+                        self._crumb(self._tile_name(comparing[0], False, True), False, (self.pos_origin, region, kg))
         self.crumbs.addStretch(1)
         if files is None:
             self._shown = []
@@ -1128,9 +1187,36 @@ class FileManagerDialog(QDialog):
                 self.tile_grid.addWidget(tile, k // self._columns(212), k % self._columns(212))
             if not choices:
                 self.tile_grid.addWidget(QLabel('沒有檔案。請按「資料夾」加入存放 .alog 的資料夾。'), 0, 0)
+        elif comparing is not None:
+            self._shown = comparing
+            for k, e in enumerate(comparing):
+                tile = self._tile(self._batch_text(e, comparing[0]), '', self._fit(262), 140)
+                tile.setCheckable(True)
+                tile.setChecked(e.path in self.selected)
+                tile.setStyleSheet('font-size: 15px; padding: 2px 6px;')
+                tile.setToolTip(e.name)
+                tile.clicked.connect(lambda _=False, p=e.path: self._select([p]))
+                self.tile_grid.addWidget(tile, k // self._columns(262), k % self._columns(262))
+                self._tiles[e.path] = tile
         else:
-            self._shown = files
-            for k, e in enumerate(files):
+            cells:list[tuple[Entry, list[Entry]]] = []   # a file, or the first of the batches of a bean
+            seen:set[str] = set()
+            for e in files:
+                group = batches.get(group_key(e.name)[0], [e])
+                if len(group) > 1:
+                    if group_key(e.name)[0] not in seen:
+                        seen.add(group_key(e.name)[0])
+                        cells.append((group[0], group))
+                else:
+                    cells.append((e, [e]))
+            self._shown = [e for e, group in cells if len(group) == 1]
+            for k, (e, group) in enumerate(cells):
+                if len(group) > 1:
+                    tile = self._tile(self._tile_name(e, False, True), f'{len(group)} 個批次　點進去比較', self._fit(262), 88)
+                    tile.setStyleSheet('font-size: 17px; padding: 2px 6px;')
+                    tile.clicked.connect(lambda _=False, key=group_key(e.name)[0]: self._open_bean(key))
+                    self.tile_grid.addWidget(tile, k // self._columns(262), k % self._columns(262))
+                    continue
                 sub = ' ・ '.join(x for x in ((e.kg_group if e.kg is not None else ''), e.date_text[:10] if self.kind == RECORD else
                     format_seconds(e.meta.get('drop_time'))) if x and x != '--:--')
                 tile = self._tile(('★ ' if e.favourite else '') + self._tile_name(e, searching), sub, self._fit(262), 88)
@@ -1143,7 +1229,8 @@ class FileManagerDialog(QDialog):
                 self._tiles[e.path] = tile
             if not files:
                 self.tile_grid.addWidget(QLabel('沒有符合的檔案'), 0, 0)
-        self.pos_hint.setText('點檔案看預覽，再按右邊的按鈕。選一個檔案後可用「往前排／往後排」調整順序。' if files is not None else '點一下往下一層。')
+        self.pos_hint.setText('括號是跟第一個批次的差異。點一個看曲線，再按右邊的按鈕。' if comparing is not None else
+            ('點檔案看預覽，再按右邊的按鈕。' if files is not None else '點一下往下一層。'))
         self._update_move_buttons()
 
     def _refresh_list(self, base:list[Entry]) -> None:
@@ -1251,6 +1338,7 @@ class FileManagerDialog(QDialog):
         for b in (self.pos_earlier, self.pos_later, self.list_up, self.list_down):
             b.setEnabled(one and manual)
         self.list_manual.setVisible(self.sort_column is not None)
+        self.pos_delete.setEnabled(bool(self.selected))
 
     def _refresh_preview(self) -> None:
         entries = [e for e in (self._entry(p) for p in self.selected) if e is not None]
@@ -1532,7 +1620,7 @@ def install_start_page(aw:'ApplicationWindow') -> None:
 
         def redirect(current:int) -> None:
             if current == 1:
-                page.pos_origin = page.pos_region = page.pos_kg = None  # start at the countries again
+                page.pos_origin = page.pos_region = page.pos_kg = page.pos_bean = None  # start at the countries again
                 page.selected = []
                 page.search.clear()
                 page.rescan()
