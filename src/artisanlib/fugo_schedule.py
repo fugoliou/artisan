@@ -329,7 +329,11 @@ CARD_STYLE: Final[str] = (
     'QFrame[pot] QLabel#info { font-size: 15px; font-weight: 500; }'
     'QFrame[pot] QLabel#sub { font-size: 13px; color: #A3192A; font-weight: 500; }'
     'QFrame[pot] QLabel#count { font-family: "IBM Plex Mono", "Consolas", "Noto Sans TC", "Microsoft JhengHei"; font-size: 20px; font-weight: 700; color: #14658A; }'
-    'QPushButton#mini { min-width: 24px; max-width: 30px; min-height: 30px; max-height: 30px; padding: 0; font-size: 18px; }')
+    'QPushButton#mini { min-width: 20px; max-width: 30px; min-height: 30px; max-height: 30px; padding: 0; font-size: 18px; }'
+    # a thin scroll bar: when the list gets long the cards keep (nearly) their width
+    'QScrollBar:vertical { width: 8px; background: transparent; margin: 0; }'
+    'QScrollBar::handle:vertical { background: #98A1AE; border-radius: 4px; min-height: 30px; }'
+    'QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }')
 
 
 class Card(QFrame):
@@ -344,10 +348,10 @@ class Card(QFrame):
         self.setProperty('picked', 'yes' if picked else 'no')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         box = QVBoxLayout(self)
-        box.setContentsMargins(10, 6, 10, 8)
+        box.setContentsMargins(8, 6, 8, 8)
         box.setSpacing(3)
         head = QHBoxLayout()
-        head.setSpacing(5)
+        head.setSpacing(3)
         if tag:
             label = QLabel(tag)
             label.setObjectName('tag')
