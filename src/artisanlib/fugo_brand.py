@@ -265,6 +265,9 @@ class TopBar(QToolBar):
         """(text, dot colour) of the connection state."""
         aw = self.aw
         qmc = aw.qmc
+        if getattr(aw.app, 'artisanviewerMode', False):
+            # a second Artisan: Artisan starts it as its viewer, which cannot connect or record (no ON/START)
+            return '只能檢視：已有另一個 Artisan 在執行，請全部關掉再開', '#F0A24A'
         if not qmc.flagon:
             return '未連線', '#8F96C4'
         if aw.simulator is not None:

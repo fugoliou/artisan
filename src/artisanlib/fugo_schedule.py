@@ -195,6 +195,9 @@ class RoastDirector:
         qmc = self.aw.qmc
         if self.preparing:
             return
+        if getattr(self.aw.app, 'artisanviewerMode', False):
+            QMessageBox.warning(self.aw, '準備下一鍋', '這個視窗是「只能檢視」模式：已經有另一個 Artisan 在執行。\n請把所有 Artisan 視窗關掉，再重新開啟。')
+            return
         if not self.plan.queue():
             QMessageBox.information(self.aw, '準備下一鍋', '排程是空的，請先按「＋ 加一鍋」。')
             return
