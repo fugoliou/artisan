@@ -411,3 +411,11 @@ def test_a_hold_on_the_last_set_point_just_ends(ctl:PlaybackController) -> None:
     q.clock = 432
     ctl.watch_hold()
     assert not ctl.holding() and q.backgroundPlaybackEvents and ctl.aw.slider_calls == [] and group
+
+def test_old_name_of_the_fire_is_unified_on_load(ctl:PlaybackController) -> None:
+    q:Any = ctl.aw.qmc
+    q.Betypes[3] = '火電'
+    q.Betypes[0] = '進風'                 # an unknown difference is left for the operator to decide
+    q.backgroundprofile = {'another': 1}  # as if this background just got loaded
+    ctl.sync_background()
+    assert q.Betypesf(3) == '火力' and ctl.mismatched_types() == [0]

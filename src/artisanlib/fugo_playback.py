@@ -40,7 +40,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QBoxLayout, QDockWidget, QGridLa
     QPushButton, QSizePolicy, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from artisanlib.fugo_beans import parse_name, split_version
-from artisanlib.util import deserialize, serialize, encodeLocalStrict
+from artisanlib.util import deserialize, serialize, decodeLocalStrict, encodeLocalStrict
 
 if TYPE_CHECKING:
     from artisanlib.main import ApplicationWindow # pylint: disable=unused-import
@@ -53,6 +53,9 @@ TIME_STEP: Final[int] = 5    # +/- buttons move an event by this many seconds
 TEMP_STEP: Final[int] = 1    # +/- buttons move an event by this many degrees of the background temperature
 
 # event types not shown in the panel (they are still replayed and recorded by Artisan as set up)
+# event type names FUGO used in older profiles -> the name used now. A background using an old name is taken as
+# the new one when loaded (in memory; the file is not touched), as Artisan replays only event types named alike.
+NAME_ALIASES: Final[dict[str, str]] = {'火電': '火力'}
 HOLD_STEP: Final[int] = 10      # seconds per press of the hold time buttons
 HOLD_MAX: Final[int] = 1800
 _HOLD_TAG: Final[re.Pattern[str]] = re.compile(r'\s*hold=(\d+)')   # kept in the description of a background event
@@ -262,6 +265,17 @@ class PlaybackController:
 
     # -- event type names -----------------------------------------------------------------------------
 
+    def unify_names(self) -> None:
+        """Old names of the loaded background become the current ones (火電 -> 火力)."""
+        qmc = self.aw.qmc
+        try:
+            for t in range(min(4, len(qmc.Betypes))):
+                new = NAME_ALIASES.get(str(qmc.Betypes[t]))
+                if new is not None and qmc.etypesf(t) == new:
+                    qmc.Betypes[t] = new
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
     def mismatched_types(self) -> list[int]:
         """Replayed event types named differently in the background and the current setup: Artisan skips those."""
         qmc = self.aw.qmc
@@ -334,6 +348,7 @@ class PlaybackController:
             self.orig_events = [int(e) for e in qmc.backgroundEvents]
             self.orig_values = [float(v) for v in qmc.backgroundEvalues]
             self.orig_strings = [str(x) for x in qmc.backgroundEStrings]
+            self.unify_names()
             return True
         return False
 
@@ -628,6 +643,8 @@ class PlaybackController:
         profile['specialeventstype'] = [int(t) for t in qmc.backgroundEtypes]
         profile['specialeventsvalue'] = [float(v) for v in qmc.backgroundEvalues]
         profile['specialeventsStrings'] = [encodeLocalStrict(s) for s in qmc.backgroundEStrings]
+        if isinstance(profile.get('etypes'), list): # the copy carries the current names (火電 -> 火力)
+            profile['etypes'] = [encodeLocalStrict(NAME_ALIASES.get(decodeLocalStrict(n), decodeLocalStrict(n))) for n in profile['etypes']]
         profile['roastUUID'] = uuid.uuid4().hex # a profile of its own
         serialize(target, profile)
         return target
