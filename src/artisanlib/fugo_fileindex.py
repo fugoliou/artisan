@@ -68,12 +68,16 @@ def kg_from_name(name:str) -> float|None:
     return float(m.group(1)) if m else None
 
 def kg_label(kg:float|None) -> str:
-    """Group a weight falls into: the nearest full kg (below 0.75 kg the nearest 100 g)."""
+    """Group a weight falls into: the nearest full kg (below 0.75 kg the nearest 100 g).
+    A weight given in half kilos (2.5, 5.5) is a batch size of its own and is kept as it is."""
     if kg is None or kg <= 0:
         return NO_KG
     if kg < 0.75:
         return f'{round(kg, 1):g}kg'
-    return f'{round(kg):d}kg'
+    halves = round(kg * 2)
+    if abs(kg * 2 - halves) < 0.02:
+        return f'{halves / 2:g}kg'
+    return f'{int(kg + 0.5):d}kg'
 
 def kg_sort_key(label:str) -> float:
     try:

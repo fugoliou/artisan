@@ -24,6 +24,10 @@ def test_weight() -> None:
     assert kg_from_name('ROSMA 水洗藝伎4kg') == 4
     assert kg_from_name('丹桂') is None
     assert kg_label(4.8) == '5kg'
+    assert kg_label(5.5) == '5.5kg'   # a half kilo batch size is a group of its own
+    assert kg_label(2.5) == '2.5kg'
+    assert kg_label(5.0) == '5kg'
+    assert kg_label(5.3) == '5kg'
     assert kg_label(3.2) == '3kg'
     assert kg_label(0.3) == '0.3kg'
     assert kg_label(None) == NO_KG
