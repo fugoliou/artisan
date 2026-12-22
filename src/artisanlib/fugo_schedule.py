@@ -472,6 +472,10 @@ class SchedulePanel(QDockWidget):
         body.setFixedWidth(194)   # as designed
         self.setWidget(body)
         self.setAcceptDrops(True)   # a curve dragged from the picker is added to the schedule
+        self._marker = QFrame(self.cards_host)   # shows where a dragged curve would be inserted
+        self._marker.setStyleSheet('background: #4FC3E9; border: 1px solid #1B7396; border-radius: 3px;')
+        self._marker.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._marker.hide()
         self._corners = corner_frame(body)
 
     def summary(self, path:str, separator:str = '\n') -> str:
@@ -501,19 +505,33 @@ class SchedulePanel(QDockWidget):
 
     # ---- a file tile of the picker dropped here (fugo_files.DragTile)
 
-    def _drop_position(self, event:Any) -> int|None:
-        """Where in the queue a drop lands: before the roasts of the card under the pointer, else (None) at the end."""
+    def _drop_target(self, event:Any) -> tuple[int|None, int]:
+        """Where a drop lands: the place in the queue (None: at the end) and the height, in the list of cards,
+        of the gap it goes into. Above the middle of a card is before it, below is after it."""
+        position:int|None = None
+        y = 4
         try:
             point = self.cards_host.mapFrom(self, event.position().toPoint())
             queue = [str(i['id']) for i in self.plan.queue()]
+            gap = self.cards.spacing()
             for k in range(self.cards.count()):
                 item = self.cards.itemAt(k)
                 card = item.widget() if item is not None else None
-                if isinstance(card, Card) and card.card_id in queue and point.y() < card.geometry().center().y():
-                    return queue.index(card.card_id)
+                if not isinstance(card, Card):
+                    continue
+                if card.card_id in queue and point.y() < card.geometry().center().y():
+                    return queue.index(card.card_id), max(0, card.geometry().top() - gap // 2 - 3)
+                y = card.geometry().bottom() + 1 + gap // 2 - 3   # so far: behind this card
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
-        return None
+        return position, y
+
+    def _show_marker(self, event:Any) -> None:
+        """A bright bar in the gap the dragged curve would go into."""
+        _, y = self._drop_target(event)
+        self._marker.setGeometry(0, y, max(40, self.cards_host.width()), 6)
+        self._marker.show()
+        self._marker.raise_()
 
     def _drop_hint(self, on:bool) -> None:
         if on != bool(self.property('dropping')):
@@ -525,16 +543,19 @@ class SchedulePanel(QDockWidget):
         if fugo_files.dropped_curve(event.mimeData()):
             event.acceptProposedAction()
             self._drop_hint(True)
+            self._show_marker(event)
         else:
             event.ignore()
 
     def dragMoveEvent(self, event:Any) -> None:
         if fugo_files.dropped_curve(event.mimeData()):
             event.acceptProposedAction()
+            self._show_marker(event)
         else:
             event.ignore()
 
     def dragLeaveEvent(self, event:Any) -> None:
+        self._marker.hide()
         self._drop_hint(False)
         super().dragLeaveEvent(event)
 
@@ -543,7 +564,8 @@ class SchedulePanel(QDockWidget):
         if not path:
             event.ignore()
             return
-        self.plan.add(path, self._drop_position(event))
+        self._marker.hide()
+        self.plan.add(path, self._drop_target(event)[0])
         event.acceptProposedAction()
         self.setProperty('dropping', False)
         self._signature = None
@@ -648,7 +670,7 @@ class SchedulePanel(QDockWidget):
                 b.setEnabled(usable)
             done = self.plan.done_today()
             if self.property('dropping'):
-                self.count.setText('放開就加入排程')
+                self.count.setText('放開就插在藍線的位置')
                 self.count.setStyleSheet('font-size: 15px; font-weight: 700; color: #14658A;')
             else:
                 self.count.setText(f'今天已完成 {done} 鍋　還有 {len(queue)} 鍋')
