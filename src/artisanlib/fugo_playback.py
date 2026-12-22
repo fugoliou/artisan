@@ -768,6 +768,7 @@ class CurrentRowFrame(QStyledItemDelegate):
         r = option.rect
         model = index.model()
         painter.save()
+        painter.setClipRect(r)   # nothing outside the cell: no traces are left when the frame moves on
         painter.setPen(QPen(QColor(SUCCESS), 3))
         painter.drawLine(r.left(), r.top() + 1, r.right(), r.top() + 1)
         painter.drawLine(r.left(), r.bottom() - 1, r.right(), r.bottom() - 1)
@@ -811,6 +812,8 @@ class SetpointList(QWidget):
         self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.table.setShowGrid(False)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self._current_pos:int = -1
         vh = self.table.verticalHeader()
         if vh is not None:
             vh.setVisible(False)
@@ -1111,6 +1114,11 @@ class SetpointList(QWidget):
                 for pos, group in enumerate(self._groups):
                     if all(self.c.executed(i) for i in group):
                         current_pos = pos
+            if current_pos != self._current_pos:
+                self._current_pos = current_pos
+                viewport = self.table.viewport()
+                if viewport is not None:
+                    viewport.update()   # the frame moved: paint the whole list anew
             for pos, group in enumerate(self._groups):
                 row = self._table_row(pos)
                 done = all(self.c.executed(i) for i in group)
@@ -1139,7 +1147,7 @@ class SetpointList(QWidget):
                     if item is None:
                         continue
                     is_current = pos == current_pos
-                    item.setText(('▶ ' + text) if is_current and col == 0 else text)
+                    item.setText(('▶' + text) if is_current and col == 0 else text)
                     item.setData(Qt.ItemDataRole.UserRole, is_current)
                     is_own = col < 2 or col - 2 >= len(self._types) or self._types[col - 2] in own
                     if is_selected:
