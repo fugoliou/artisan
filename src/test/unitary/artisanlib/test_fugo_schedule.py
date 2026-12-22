@@ -53,7 +53,7 @@ def director(tmp_path:Any) -> RoastDirector:
     d.plan = plan
     d.sound = SimpleNamespace(start=lambda: None, stop=lambda: None) # type: ignore[assignment]
     d.state, d.left, d.silenced, d.preparing = IDLE, None, False, False
-    d._roasting = d._fc_auto_tried = d._finished = d._dropped = d._sounding = False # pylint: disable=protected-access
+    d._roasting = d._fc_below = d._fc_auto_tried = d._finished = d._dropped = d._sounding = False # pylint: disable=protected-access
     d._fc_auto_idx, d._fc_seen, d._wait_ticks = -1, 0, 0 # pylint: disable=protected-access
     return d
 
@@ -61,6 +61,7 @@ def test_first_crack_is_marked_at_the_temperature_of_the_bean(director:RoastDire
     q:Any = director.aw.qmc
     key = bean_key(CURVE)
     director.plan.set_param(key, 'fc_temp', 198.0)
+    director.tick()                                              # 150 degrees: well below
     q.sample(500, 197.5)
     director.tick()
     assert q.fc_marks == 0
@@ -72,17 +73,30 @@ def test_first_crack_is_marked_at_the_temperature_of_the_bean(director:RoastDire
     director.tick()
     assert q.fc_marks == 1
 
-def test_not_before_the_turning_point_and_not_if_switched_off(director:RoastDirector) -> None:
+def test_not_while_cooling_down_after_the_charge_and_not_if_switched_off(director:RoastDirector) -> None:
     q:Any = director.aw.qmc
     key = bean_key(CURVE)
-    director.plan.set_param(key, 'fc_temp', 100.0)
-    q.TPalarmtimeindex = None                                    # the bean is still cooling down after the charge
+    director.plan.set_param(key, 'fc_temp', 140.0)
+    q.sample(20, 145.0)                                          # charged hot: above the temperature, on the way down
     director.tick()
     assert q.fc_marks == 0
-    q.TPalarmtimeindex = 3
+    q.sample(60, 90.0)
+    director.tick()
+    q.sample(100, 141.0)                                         # too early to be first crack
+    director.tick()
+    assert q.fc_marks == 0
     director.plan.set_param(key, 'fc_auto', False)
+    q.sample(400, 141.0)
     director.tick()
     assert q.fc_marks == 0
+    director.plan.set_param(key, 'fc_auto', True)
+    director.tick()
+    assert q.fc_marks == 1
+
+def test_the_loaded_background_names_the_bean(director:RoastDirector) -> None:
+    director.plan.add('/x/瓜地馬拉_花神_5kg.alog')
+    director.plan.start_next()                                   # prepared, given up; then another curve loaded by hand
+    assert director.current_key() == bean_key(CURVE)
 
 def test_marking_first_crack_by_hand_corrects_the_bean(director:RoastDirector) -> None:
     q:Any = director.aw.qmc

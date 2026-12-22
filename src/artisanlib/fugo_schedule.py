@@ -45,6 +45,8 @@ _log: Final[logging.Logger] = logging.getLogger(__name__)
 
 REFRESH_MS: Final[int] = 300
 DANGER: Final[str] = '#A63A3A'
+FC_BELOW: Final[float] = 5.0     # degrees the bean has to have been below its first crack temperature before
+FC_MIN_TIME: Final[float] = 120.0  # seconds after CHARGE before first crack is marked automatically
 
 
 class RoastDirector:
@@ -61,6 +63,7 @@ class RoastDirector:
         self.preparing:bool = False
         self._roasting:bool = False
         self._fc_auto_tried:bool = False
+        self._fc_below:bool = False
         self._fc_auto_idx:int = -1
         self._fc_seen:int = 0
         self._finished:bool = False
@@ -72,10 +75,13 @@ class RoastDirector:
 
     def current_path(self) -> str:
         """The curve being roasted: that of the schedule, else whatever background is loaded."""
+        # the background that is loaded decides: a roast of the schedule that was given up, with another curve
+        # loaded by hand afterwards, must not go on naming the bean
+        background = str(self.aw.qmc.backgroundpath or '')
+        if background:
+            return background
         current = self.plan.current()
-        if current is not None:
-            return str(current['path'])
-        return str(self.aw.qmc.backgroundpath or '')
+        return str(current['path']) if current is not None else ''
 
     def current_key(self) -> str:
         path = self.current_path()
@@ -125,6 +131,7 @@ class RoastDirector:
             roasting = self.roasting()
             if roasting and not self._roasting:
                 self._fc_auto_tried = False
+                self._fc_below = False
                 self._fc_auto_idx = -1
                 self._fc_seen = 0
                 self._finished = self._dropped = self.silenced = False
@@ -144,9 +151,15 @@ class RoastDirector:
                     self._dropped = True
                     self.plan.finish_current()
                 return
-            # first crack: marked by Artisan's own function once the bean reaches its temperature (after the turning point)
-            if (qmc.timeindex[2] == 0 and not self._fc_auto_tried and params['fc_auto'] and params['fc_temp'] is not None
-                    and qmc.TPalarmtimeindex is not None and bt is not None and bt >= float(params['fc_temp'])):
+            # first crack: marked by Artisan's own function once the bean climbs to its temperature. The charge
+            # temperature may lie above it, so the bean has to have been clearly below first (FC_BELOW degrees),
+            # and the roast has to be FC_MIN_TIME seconds old. This does not rely on Artisan finding the turning point.
+            fc_temp = None if params['fc_temp'] is None else float(params['fc_temp'])
+            if fc_temp is not None and bt is not None and bt < fc_temp - FC_BELOW:
+                self._fc_below = True
+            age = float(qmc.timex[-1] - qmc.timex[qmc.timeindex[0]]) if len(qmc.timex) > qmc.timeindex[0] else 0.0
+            if (qmc.timeindex[2] == 0 and not self._fc_auto_tried and params['fc_auto'] and fc_temp is not None
+                    and self._fc_below and age >= FC_MIN_TIME and bt is not None and bt >= fc_temp):
                 self._fc_auto_tried = True
                 qmc.mark1Cstart()
                 self._fc_auto_idx = qmc.timeindex[2]
