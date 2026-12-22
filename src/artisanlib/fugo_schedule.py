@@ -769,7 +769,7 @@ def install_schedule(aw:'ApplicationWindow', playback_panel:Any) -> SchedulePane
         item = aw.midlayout.itemAt(0)
         chart_column = item.layout() if item is not None else None
         if isinstance(chart_column, QBoxLayout):
-            chart_column.insertWidget(1, strip)   # below the readouts, above the chart
+            chart_column.insertWidget(0, strip)   # above the chart
 
         def add(path:str) -> None:
             plan.add(path)

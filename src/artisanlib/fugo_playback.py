@@ -1160,30 +1160,35 @@ class SetpointList(QWidget):
 
 
 def move_readouts_above_chart(aw:'ApplicationWindow') -> None:
-    """Moves Artisan's temperature readouts (ET, BT, deltas, ...) from the right of the chart to a row above it.
+    """Moves Artisan's temperature readouts (ET, BT, deltas, ...) from the right of the chart into Artisan's top
+    row, right of the timer: tool bar, phases, buttons, timer and temperatures form one line.
     The readout widgets themselves stay Artisan's own; only their container is re-placed."""
     try:
         frame = aw.lcdFrame
         box = frame.layout()
-        item = aw.midlayout.itemAt(0)
-        chart_column = item.layout() if item is not None else None
-        if isinstance(box, QBoxLayout) and isinstance(chart_column, QBoxLayout):
+        if isinstance(box, QBoxLayout):
             aw.midlayout.removeWidget(frame)
             box.setDirection(QBoxLayout.Direction.LeftToRight)
-            box.setSpacing(14)
-            box.setContentsMargins(0, 0, 5, 0)
+            box.setSpacing(8)
+            box.setContentsMargins(0, 0, 0, 0)
             for k in range(box.count()):
                 entry = box.itemAt(k)
                 if entry is not None and entry.widget() is not None:
                     box.setAlignment(entry.widget(), Qt.AlignmentFlag.AlignVCenter)
-            # the trailing stretch of the original column now sits right of the readouts: move it to their left
             last = box.itemAt(box.count() - 1)
             if last is not None and last.spacerItem() is not None:
-                box.removeItem(last)
-                box.insertStretch(0, 1)
-            frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
-            frame.setContentsMargins(5, 0, 10, 0)
-            chart_column.insertWidget(0, frame)
+                box.removeItem(last)   # the stretch that kept the readouts at the top of their former column
+            frame.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Maximum)
+            frame.setContentsMargins(0, 0, 0, 0)
+            top = aw.level1layout
+            for k in range(top.count()):   # the wide gap Artisan leaves before its buttons makes room
+                entry = top.itemAt(k)
+                spacer = entry.spacerItem() if entry is not None else None
+                if spacer is not None and spacer.sizeHint().width() >= 50 and not spacer.expandingDirections():
+                    spacer.changeSize(12, 0, QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Minimum)
+            top.addSpacing(12)
+            top.addWidget(frame)
+            top.invalidate()
     except Exception as e: # pylint: disable=broad-except
         _log.exception(e)
 
