@@ -324,11 +324,11 @@ CARD_STYLE: Final[str] = (
     f'QFrame#card[role="now"] {{ border: 2px solid {SUCCESS}; }}'
     f'QFrame#card[role="next"] {{ border: 2px solid {NAVY}; }}'
     f'QFrame#card[picked="yes"] {{ background: {CYAN_100}; }}'
-    f'QLabel#name {{ font-size: 15px; font-weight: 700; color: {NAVY}; }}'
+    f'QLabel#name {{ font-size: 14px; font-weight: 700; color: {NAVY}; }}'
     f'QLabel#sub {{ font-size: 12px; color: {INK_MUTED}; }}'
     'QLabel#chips { font-size: 12px; color: #1B6F93; }'
     'QLabel#tag { font-size: 11px; font-weight: 700; }'
-    'QPushButton#mini { min-width: 26px; max-width: 26px; min-height: 26px; max-height: 26px; padding: 0; font-size: 14px; }')
+    'QPushButton#mini { min-width: 24px; max-width: 24px; min-height: 22px; max-height: 22px; padding: 0; font-size: 13px; }')
 
 
 class Card(QFrame):
@@ -343,8 +343,8 @@ class Card(QFrame):
         self.setProperty('picked', 'yes' if picked else 'no')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         box = QVBoxLayout(self)
-        box.setContentsMargins(10, 7, 8, 8)
-        box.setSpacing(2)
+        box.setContentsMargins(8, 4, 6, 6)
+        box.setSpacing(0)
         head = QHBoxLayout()
         head.setSpacing(4)
         if tag:
@@ -362,18 +362,18 @@ class Card(QFrame):
                 b.setAccessibleName(tip)
                 b.clicked.connect(action)
                 head.addWidget(b)
-        name = QLabel(bean_title(path))
+        # the name is what counts here; the parameters are in the right hand panel (tap the card to see them)
+        name = QLabel(bean_title(path).replace('_', ' '))   # spaces let a long name wrap
         name.setObjectName('name')
         name.setWordWrap(True)
-        sub = QLabel(bean_subtitle(path) + ('' if os.path.isfile(path) else '　找不到檔案'))
-        sub.setObjectName('sub')
-        chips = QLabel(panel.summary(path))
-        chips.setObjectName('chips')
-        chips.setWordWrap(True)
+        name.setToolTip(bean_subtitle(path) + '\n' + panel.summary(path))
         box.addLayout(head)
         box.addWidget(name)
-        box.addWidget(sub)
-        box.addWidget(chips)
+        if not os.path.isfile(path):
+            missing = QLabel('找不到檔案')
+            missing.setObjectName('sub')
+            missing.setStyleSheet('color: #A63A3A;')
+            box.addWidget(missing)
 
     def mousePressEvent(self, event:Any) -> None:
         self.panel.pick(self.path)
@@ -403,7 +403,7 @@ class SchedulePanel(QDockWidget):
         self.cards_host.setStyleSheet('background: transparent;')
         self.cards = QVBoxLayout(self.cards_host)
         self.cards.setContentsMargins(0, 0, 4, 0)
-        self.cards.setSpacing(8)
+        self.cards.setSpacing(5)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -411,11 +411,11 @@ class SchedulePanel(QDockWidget):
         add = QPushButton('＋ 加一鍋')
         add.setToolTip('開啟豆單，選好後按「＋ 加入排程」')
         add.clicked.connect(lambda _=False: fugo_files.open_file_manager(aw))
-        again = QPushButton('同一款再一鍋')
+        again = QPushButton('再一鍋')
         again.setToolTip('點選的那一鍋再排一鍋；沒點選就是現在這鍋')
         again.clicked.connect(self._again)
         row = QHBoxLayout()
-        row.setSpacing(8)
+        row.setSpacing(4)
         row.addWidget(add)
         row.addWidget(again)
         self.prepare = QPushButton('準備下一鍋')
@@ -423,14 +423,14 @@ class SchedulePanel(QDockWidget):
         self.prepare.setToolTip('存檔 → 重置 → 載入下一鍋的曲線 → 開始監看與記錄 → 送出起始火力／風量／滾筒')
         self.prepare.clicked.connect(lambda _=False: self.d.prepare_next())
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(12, 10, 12, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(8, 6, 8, 8)
+        layout.setSpacing(6)
         layout.addWidget(self.count)
         layout.addWidget(scroll, 1)
         layout.addLayout(row)
         layout.addWidget(self.prepare)
-        body.setMinimumWidth(250)
-        body.setMaximumWidth(320)
+        body.setMinimumWidth(190)
+        body.setMaximumWidth(240)
         self.setWidget(body)
 
     def summary(self, path:str, separator:str = '\n') -> str:

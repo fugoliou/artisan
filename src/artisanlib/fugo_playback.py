@@ -746,7 +746,7 @@ class PlaybackController:
 
 
 def status_chip_style(background:str, colour:str, size:int = 16) -> str:
-    return (f'background: {background}; color: {colour}; border-radius: 14px; padding: 5px 14px;'
+    return (f'background: {background}; color: {colour}; border-radius: 12px; padding: 3px 14px;'
             f' font-size: {size}px; font-weight: 700; letter-spacing: 2px;')
 
 def step_button(text:str, tip:str) -> QPushButton:
@@ -793,6 +793,7 @@ class SetpointList(QWidget):
         self._editor_row:int = -1
         self._built:tuple[object, ...]|None = None
         self._first_pending:int = -1
+        self._cells:dict[Any, QSpinBox] = {}   # number fields of the selected row: 'trigger', 'hold' or an event type
 
         self.title = QLabel('設定點')
         self.title.setStyleSheet(f'font-size: 15px; font-weight: 600; color: {NAVY};')
@@ -959,8 +960,55 @@ class SetpointList(QWidget):
                     item = QTableWidgetItem('')
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     self.table.setItem(row, col, item)
+        self._cells = {}
+        if group and self._editor_row > 0:
+            self._number_fields(self._editor_row - 1, group)
         if scroll is not None:
             scroll.setValue(position)
+
+    def _number_fields(self, row:int, group:list[int]) -> None:
+        """The values of the selected row can be typed: tap a number, type, Enter."""
+        style = (f'QSpinBox {{ font-family: {MONO_FONT}; font-size: 16px; font-weight: 600; color: {NAVY}; background: #FFFFFF;'
+            ' border: 1px solid #4FC3E9; border-radius: 6px; padding: 0 2px; margin: 3px 4px; }')
+
+        def field(key:Any, col:int, low:int, high:int, suffix:str, name:str, action:Any) -> None:
+            spin = QSpinBox()
+            spin.setRange(low, high)
+            spin.setSuffix(suffix)
+            spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+            spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            spin.setKeyboardTracking(False)   # acts on Enter or on leaving the field, not on every key
+            spin.setAccessibleName(name)
+            spin.setToolTip(f'點一下直接輸入{name}，按 Enter 確定')
+            spin.setStyleSheet(style)
+            spin.valueChanged.connect(action)
+            self.table.setCellWidget(row, col, spin)
+            self._cells[key] = spin
+
+        if self.c.by_temperature():
+            field('trigger', 1, 0, 300, '°', '溫度', self._type_temp)
+        for k, etype in enumerate(self._types):
+            field(etype, 2 + k, int(self.aw.eventslidermin[etype]), int(self.aw.eventslidermax[etype]), '',
+                self.aw.qmc.Betypesf(etype), lambda v, t=etype: self._set_type_value(t, v))
+        field('hold', 2 + len(self._types), 0, HOLD_MAX, ' 秒', '定時（秒）', self._type_hold)
+
+    def _type_temp(self, value:int) -> None:
+        group = self._selected_group()
+        temp = self.c.event_temp(group[0]) if group else None
+        if temp is not None and round(temp) != value:
+            self._move(value - temp, True)
+
+    def _type_hold(self, value:int) -> None:
+        group = self._selected_group()
+        if group and self.c.hold_seconds(group) != value:
+            self._change_hold(value - self.c.hold_seconds(group))
+
+    @staticmethod
+    def _show_number(spin:QSpinBox, value:int) -> None:
+        if not spin.hasFocus() and spin.value() != value:
+            spin.blockSignals(True)
+            spin.setValue(value)
+            spin.blockSignals(False)
 
     # -- actions -----------------------------------------------------------------
 
@@ -1077,6 +1125,14 @@ class SetpointList(QWidget):
                 if self._with_hold:
                     texts.append(format_time(hold) if hold else '')
                 is_selected = pos == selected_pos
+                if is_selected and self._cells:
+                    if 'trigger' in self._cells and temp is not None:
+                        self._show_number(self._cells['trigger'], int(round(temp)))
+                    for t in self._types:
+                        if t in self._cells and t in last:
+                            self._show_number(self._cells[t], int(last[t]))
+                    if 'hold' in self._cells:
+                        self._show_number(self._cells['hold'], int(self.c.hold_seconds(group)))
                 for col, text in enumerate(texts):
                     item = self.table.item(row, col)
                     if item is None:
@@ -1147,7 +1203,11 @@ class PlaybackPanel(QDockWidget):
         self.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable)
 
         body = QWidget()
-        body.setStyleSheet(PANEL_STYLE + f'QWidget#fugoPanelBody {{ background: {PAPER}; }}')
+        # the top of the panel is kept compact: the room goes to the list of set points below
+        body.setStyleSheet(PANEL_STYLE + f'QWidget#fugoPanelBody {{ background: {PAPER}; }}'
+            'QPushButton#primary { font-size: 16px; padding: 6px; }'
+            'QPushButton#step { font-size: 17px; min-width: 32px; max-width: 32px; min-height: 28px; }'
+            'QSpinBox { font-size: 18px; padding: 1px 4px; min-height: 24px; }')
         body.setObjectName('fugoPanelBody')
         self.status = QLabel('')
         self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1168,11 +1228,11 @@ class PlaybackPanel(QDockWidget):
         self.sliders_layout = QGridLayout(self.sliders_box)
         self.sliders_layout.setContentsMargins(0, 0, 0, 0)
         self.sliders_layout.setHorizontalSpacing(6)
-        self.sliders_layout.setVerticalSpacing(8)
+        self.sliders_layout.setVerticalSpacing(4)
 
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(6)
         layout.addWidget(self.status)
         layout.addWidget(self.toggle)
         layout.addWidget(self.hint)
@@ -1222,7 +1282,7 @@ class PlaybackPanel(QDockWidget):
         self._spins = {}
         for row, (n, name, vmin, vmax) in enumerate(signature):
             label = QLabel(name)
-            label.setStyleSheet('font-size: 16px;')
+            label.setStyleSheet('font-size: 15px;')
             minus = step_button('−', f'{name}減 {VALUE_STEP}')
             plus = step_button('+', f'{name}加 {VALUE_STEP}')
             spin = QSpinBox()
