@@ -293,6 +293,18 @@ class RoastPlan:
             self.data['queue'] = [by_id[x] for g in groups for x in g['ids']]
             self.save()
 
+    def move_group_to(self, item_id:str, position:int|None) -> None:
+        """Moves the roasts of the group holding item_id before the roast now at `position` of the queue (None: to the end)."""
+        group = next((g for g in self.groups() if item_id in g['ids']), None)
+        if group is None:
+            return
+        queue = self.data['queue']
+        moved = [item for item in queue if item['id'] in group['ids']]
+        rest = [item for item in queue if item['id'] not in group['ids']]
+        at = len(rest) if position is None else sum(1 for item in queue[:max(0, position)] if item['id'] not in group['ids'])
+        self.data['queue'] = rest[:at] + moved + rest[at:]
+        self.save()
+
     def remove_group(self, item_id:str) -> None:
         group = next((g for g in self.groups() if item_id in g['ids']), None)
         if group is not None:

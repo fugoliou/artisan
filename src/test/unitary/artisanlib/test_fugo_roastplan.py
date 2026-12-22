@@ -130,3 +130,20 @@ def test_same_bean_in_a_row_is_one_group(tmp_path:Any) -> None:
     assert len(plan.groups()[1]['ids']) == 3
     plan.remove_group(a1)
     assert [i['id'] for i in plan.queue()] == [b1]
+
+
+def test_group_dragged_to_another_place(tmp_path:Any) -> None:
+    """A card of the schedule dropped elsewhere takes all its roasts along."""
+    plan = RoastPlan(str(tmp_path / 'plan.json'))
+    a1 = plan.add('a.alog')['id']
+    a2 = plan.add('a.alog')['id']
+    b1 = plan.add('b.alog')['id']
+    c1 = plan.add('c.alog')['id']
+    plan.move_group_to(a1, None)          # to the end
+    assert [i['id'] for i in plan.queue()] == [b1, c1, a1, a2]
+    plan.move_group_to(a2, 1)             # in front of c
+    assert [i['id'] for i in plan.queue()] == [b1, a1, a2, c1]
+    plan.move_group_to(c1, 0)             # to the front
+    assert [i['id'] for i in plan.queue()] == [c1, b1, a1, a2]
+    plan.move_group_to(b1, 1)             # onto its own place: nothing changes
+    assert [i['id'] for i in plan.queue()] == [c1, b1, a1, a2]

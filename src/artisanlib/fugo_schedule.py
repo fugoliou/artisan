@@ -26,8 +26,9 @@ import logging
 import os
 from typing import Any, Final, TYPE_CHECKING
 
-from PyQt6.QtCore import QTimer, Qt
-from PyQt6.QtWidgets import (QProgressBar, QBoxLayout, QCheckBox, QDockWidget, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
+from PyQt6.QtCore import QEasingCurve, QMimeData, QPoint, QPropertyAnimation, QTimer, QVariantAnimation, Qt
+from PyQt6.QtGui import QDrag
+from PyQt6.QtWidgets import (QApplication, QGraphicsOpacityEffect, QProgressBar, QBoxLayout, QCheckBox, QDockWidget, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
     QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from artisanlib.util import decodeLocalStrict, deserialize, getDataDirectory
@@ -336,6 +337,9 @@ CARD_STYLE: Final[str] = (
     'QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }')
 
 
+CARD_MIME: Final[str] = 'application/x-fugo-card'   # a card of the schedule being dragged (the id of its first roast)
+
+
 class Card(QFrame):
     """One roast of the schedule."""
 
@@ -344,6 +348,7 @@ class Card(QFrame):
         self.panel = panel
         self.path = path
         self.card_id = item_id or 'now'
+        self.ids = list(ids or ([item_id] if item_id else []))
         self.setObjectName('card')
         self.setProperty('pot', role if role in {'now', 'next'} else 'later')
         self.setProperty('picked', 'yes' if picked else 'no')
@@ -385,9 +390,38 @@ class Card(QFrame):
             box.addWidget(info)
 
 
+    # a tap shows the data of the roast; pressed and moved, a queued card is dragged to another place of the schedule
+
     def mousePressEvent(self, event:Any) -> None:
-        self.panel.pick(self.path, self.card_id)
+        self._press = event.position().toPoint() if event.button() == Qt.MouseButton.LeftButton else None
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event:Any) -> None:
+        press = getattr(self, '_press', None)
+        if (press is not None and self.card_id != 'now' and event.buttons() & Qt.MouseButton.LeftButton
+                and (event.position().toPoint() - press).manhattanLength() >= QApplication.startDragDistance()):
+            self._press = None
+            data = QMimeData()
+            data.setData(CARD_MIME, self.card_id.encode('utf-8'))
+            drag = QDrag(self)
+            drag.setMimeData(data)
+            picture = self.grab()
+            drag.setPixmap(picture)
+            drag.setHotSpot(press)
+            self.panel.dragged_card = self
+            self.setVisible(False)   # it is in the hand now; the others close the gap
+            try:
+                drag.exec(Qt.DropAction.MoveAction)
+            finally:
+                self.panel.drag_over()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event:Any) -> None:
+        if getattr(self, '_press', None) is not None:
+            self._press = None
+            self.panel.pick(self.path, self.card_id)
+        super().mouseReleaseEvent(event)
 
 
 class SchedulePanel(QDockWidget):
@@ -472,10 +506,18 @@ class SchedulePanel(QDockWidget):
         body.setFixedWidth(194)   # as designed
         self.setWidget(body)
         self.setAcceptDrops(True)   # a curve dragged from the picker is added to the schedule
-        self._marker = QFrame(self.cards_host)   # shows where a dragged curve would be inserted
-        self._marker.setStyleSheet('background: #4FC3E9; border: 1px solid #1B7396; border-radius: 3px;')
-        self._marker.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self._marker.hide()
+        # while something is dragged over the list, the cards part and a gap opens where it would go
+        self._gap = QFrame()
+        self._gap.setStyleSheet('background: #D3F0FA; border: 2px dashed #1B7396; border-radius: 6px;')
+        self._gap.setFixedHeight(0)
+        self._gap.hide()
+        self._gap_at:object = None    # the card the gap is in front of ('end': behind the last)
+        self._gap_grow = QVariantAnimation(self)
+        self._gap_grow.setDuration(140)
+        self._gap_grow.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._gap_grow.valueChanged.connect(lambda v: self._gap.setFixedHeight(int(v)))
+        self.dragged_card:Card|None = None
+        self._arrive:Any = None       # animation of the card that just landed
         self._corners = corner_frame(body)
 
     def summary(self, path:str, separator:str = '\n') -> str:
@@ -505,72 +547,140 @@ class SchedulePanel(QDockWidget):
 
     # ---- a file tile of the picker dropped here (fugo_files.DragTile)
 
-    def _drop_target(self, event:Any) -> tuple[int|None, int]:
-        """Where a drop lands: the place in the queue (None: at the end) and the height, in the list of cards,
-        of the gap it goes into. Above the middle of a card is before it, below is after it."""
-        position:int|None = None
-        y = 4
+    GAP_HEIGHT: Final[int] = 40
+
+    def _drop_target(self, event:Any) -> tuple[int|None, Any]:
+        """Where a drop lands: the place in the queue (None: at the end) and the card it goes in front of (None:
+        behind the last). Above the middle of a card is before it, below is after it."""
         try:
             point = self.cards_host.mapFrom(self, event.position().toPoint())
             queue = [str(i['id']) for i in self.plan.queue()]
-            gap = self.cards.spacing()
             for k in range(self.cards.count()):
                 item = self.cards.itemAt(k)
                 card = item.widget() if item is not None else None
-                if not isinstance(card, Card):
+                if not isinstance(card, Card) or card is self.dragged_card or card.card_id not in queue:
                     continue
-                if card.card_id in queue and point.y() < card.geometry().center().y():
-                    return queue.index(card.card_id), max(0, card.geometry().top() - gap // 2 - 3)
-                y = card.geometry().bottom() + 1 + gap // 2 - 3   # so far: behind this card
+                if point.y() < card.geometry().center().y():
+                    return queue.index(card.card_id), card
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
-        return position, y
+        return None, None
 
-    def _show_marker(self, event:Any) -> None:
-        """A bright bar in the gap the dragged curve would go into."""
-        _, y = self._drop_target(event)
-        self._marker.setGeometry(0, y, max(40, self.cards_host.width()), 6)
-        self._marker.show()
-        self._marker.raise_()
+    def _open_gap(self, event:Any) -> None:
+        """The cards part where the dragged one would go: the gap opens there (and closes where it was before)."""
+        _, card = self._drop_target(event)
+        at:object = card if card is not None else 'end'
+        if at is self._gap_at and self._gap.isVisible():
+            return
+        self._gap_at = at
+        self.cards.removeWidget(self._gap)
+        index = self.cards.indexOf(card) if card is not None else -1
+        if index < 0:
+            index = max(0, self.cards.count() - 1)   # in front of the stretch at the end
+        self._gap_grow.stop()
+        self._gap.setFixedHeight(0)
+        self.cards.insertWidget(index, self._gap)
+        self._gap.show()
+        self._gap_grow.setStartValue(0)
+        self._gap_grow.setEndValue(self.GAP_HEIGHT)
+        self._gap_grow.start()
+
+    def _close_gap(self) -> None:
+        self._gap_grow.stop()
+        self.cards.removeWidget(self._gap)
+        self._gap.hide()
+        self._gap.setFixedHeight(0)
+        self._gap_at = None
+
+    def drag_over(self) -> None:
+        """The drag of a card ended (dropped here, elsewhere, or given up): everything back in place."""
+        self._close_gap()
+        if self.dragged_card is not None:
+            try:
+                self.dragged_card.setVisible(True)
+            except RuntimeError:
+                pass   # the list was rebuilt meanwhile
+            self.dragged_card = None
+        self._drop_hint(False)
+
+    def _land(self, item_id:str) -> None:
+        """The card holding this roast fades in where it was put."""
+        try:
+            for k in range(self.cards.count()):
+                item = self.cards.itemAt(k)
+                card = item.widget() if item is not None else None
+                if isinstance(card, Card) and item_id in card.ids:
+                    effect = QGraphicsOpacityEffect(card)
+                    card.setGraphicsEffect(effect)
+                    fade = QPropertyAnimation(effect, b'opacity', card)
+                    fade.setDuration(320)
+                    fade.setStartValue(0.0)
+                    fade.setEndValue(1.0)
+                    fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+                    fade.finished.connect(lambda c=card: c.setGraphicsEffect(None))
+                    self._arrive = fade
+                    fade.start()
+                    return
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
 
     def _drop_hint(self, on:bool) -> None:
         if on != bool(self.property('dropping')):
             self.setProperty('dropping', on)
-            self._signature = None   # the count line shows the hint
-            self.refresh()
+            self.refresh()   # the count line shows the hint
+
+    @staticmethod
+    def _dragged(mime:Any) -> tuple[str, str]:
+        """What a drag carries: ('curve', path) from the picker, ('card', id) from this list, else ('', '')."""
+        path = fugo_files.dropped_curve(mime)
+        if path:
+            return 'curve', path
+        try:
+            if mime is not None and mime.hasFormat(CARD_MIME):
+                return 'card', bytes(mime.data(CARD_MIME)).decode('utf-8')
+        except Exception: # pylint: disable=broad-except
+            pass
+        return '', ''
 
     def dragEnterEvent(self, event:Any) -> None:
-        if fugo_files.dropped_curve(event.mimeData()):
+        if self._dragged(event.mimeData())[0]:
             event.acceptProposedAction()
             self._drop_hint(True)
-            self._show_marker(event)
+            self._open_gap(event)
         else:
             event.ignore()
 
     def dragMoveEvent(self, event:Any) -> None:
-        if fugo_files.dropped_curve(event.mimeData()):
+        if self._dragged(event.mimeData())[0]:
             event.acceptProposedAction()
-            self._show_marker(event)
+            self._open_gap(event)
         else:
             event.ignore()
 
     def dragLeaveEvent(self, event:Any) -> None:
-        self._marker.hide()
+        self._close_gap()
         self._drop_hint(False)
         super().dragLeaveEvent(event)
 
     def dropEvent(self, event:Any) -> None:
-        path = fugo_files.dropped_curve(event.mimeData())
-        if not path:
+        kind, what = self._dragged(event.mimeData())
+        if not kind:
             event.ignore()
             return
-        self._marker.hide()
-        self.plan.add(path, self._drop_target(event)[0])
+        position = self._drop_target(event)[0]
+        self._close_gap()
+        if kind == 'curve':
+            landed = str(self.plan.add(what, position)['id'])
+            self.aw.sendmessage(f'已加入排程：{bean_title(what)}')
+        else:
+            self.plan.move_group_to(what, position)
+            landed = what
         event.acceptProposedAction()
+        self.dragged_card = None
         self.setProperty('dropping', False)
         self._signature = None
         self.refresh()
-        self.aw.sendmessage(f'已加入排程：{bean_title(path)}')
+        self._land(landed)
 
     def picked_group(self) -> dict[str, Any]|None:
         """The group of queued roasts the tapped card stands for (None: nothing tapped, or the roast in progress)."""
@@ -649,7 +759,10 @@ class SchedulePanel(QDockWidget):
                 while self.cards.count():
                     entry = self.cards.takeAt(0)
                     widget = entry.widget() if entry is not None else None
-                    if widget is not None:
+                    if widget is self._gap:
+                        widget.hide()   # kept: it is put back when something is dragged over the list
+                        self._gap_at = None
+                    elif widget is not None:
                         widget.hide()
                         widget.setParent(None)
                         widget.deleteLater()
@@ -670,7 +783,7 @@ class SchedulePanel(QDockWidget):
                 b.setEnabled(usable)
             done = self.plan.done_today()
             if self.property('dropping'):
-                self.count.setText('放開就插在藍線的位置')
+                self.count.setText('放開就插在空格的位置')
                 self.count.setStyleSheet('font-size: 15px; font-weight: 700; color: #14658A;')
             else:
                 self.count.setText(f'今天已完成 {done} 鍋　還有 {len(queue)} 鍋')
