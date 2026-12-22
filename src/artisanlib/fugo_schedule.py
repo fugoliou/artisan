@@ -328,13 +328,14 @@ CARD_STYLE: Final[str] = (
     'QFrame[pot] QLabel#tag { font-size: 14px; font-weight: 700; }'
     'QFrame[pot] QLabel#info { font-size: 15px; font-weight: 500; }'
     'QFrame[pot] QLabel#sub { font-size: 13px; color: #A3192A; font-weight: 500; }'
-    'QPushButton#mini { min-width: 40px; max-width: 46px; min-height: 30px; max-height: 30px; padding: 0; font-size: 18px; }')
+    'QFrame[pot] QLabel#count { font-family: "IBM Plex Mono", "Consolas", "Noto Sans TC", "Microsoft JhengHei"; font-size: 20px; font-weight: 700; color: #14658A; }'
+    'QPushButton#mini { min-width: 24px; max-width: 30px; min-height: 30px; max-height: 30px; padding: 0; font-size: 18px; }')
 
 
 class Card(QFrame):
     """One roast of the schedule."""
 
-    def __init__(self, panel:'SchedulePanel', path:str, item_id:str|None, role:str, tag:str, picked:bool) -> None:
+    def __init__(self, panel:'SchedulePanel', path:str, item_id:str|None, role:str, tag:str, picked:bool, ids:list[str]|None = None) -> None:
         super().__init__()
         self.panel = panel
         self.path = path
@@ -352,8 +353,13 @@ class Card(QFrame):
             label.setObjectName('tag')
             box.addWidget(label)
         if item_id is not None:
+            # the same bean several times in a row is one card with the number of roasts; − and ＋ change that number
+            ids = ids or [item_id]
             for text, tip, action in (('↑', '往前排', lambda _=False, i=item_id: panel.move(i, -1)),
-                    ('↓', '往後排', lambda _=False, i=item_id: panel.move(i, 1)), ('×', '從排程拿掉', lambda _=False, i=item_id: panel.remove(i))):
+                    ('↓', '往後排', lambda _=False, i=item_id: panel.move(i, 1)),
+                    ('−', '少一鍋', lambda _=False, i=ids[-1]: panel.remove(i)),
+                    ('＋', '多一鍋', lambda _=False, i=ids[-1]: panel.one_more(i)),
+                    ('×', '這款全部從排程拿掉', lambda _=False, i=item_id: panel.remove_all(i))):
                 b = QPushButton(text)
                 b.setObjectName('mini')
                 if text == '×':
@@ -368,7 +374,16 @@ class Card(QFrame):
         name.setObjectName('name')
         name.setWordWrap(True)
         name.setToolTip('點一下看這一鍋的資料')
-        box.addWidget(name)
+        if item_id is not None:
+            count = QLabel(f'{len(ids or [item_id])} 鍋')
+            count.setObjectName('count')
+            line = QHBoxLayout()
+            line.setSpacing(6)
+            line.addWidget(name, 1)
+            line.addWidget(count, 0, Qt.AlignmentFlag.AlignBottom)
+            box.addLayout(line)
+        else:
+            box.addWidget(name)
         if not os.path.isfile(path):
             missing = QLabel('找不到檔案')
             missing.setObjectName('sub')
@@ -379,7 +394,7 @@ class Card(QFrame):
             lines += [x.strip() for x in panel.summary(path).replace('　', '\n').split('\n') if x.strip()]
             info = QLabel('\n'.join(lines))
             info.setObjectName('info')
-            info.setWordWrap(True)
+            info.setMinimumHeight(len(lines) * 22)   # never squeezed when the list gets long (15px text, one line each)
             box.addWidget(info)
         if item_id is not None:
             box.addLayout(head)
@@ -476,7 +491,15 @@ class SchedulePanel(QDockWidget):
         self.refresh()
 
     def move(self, item_id:str, delta:int) -> None:
-        self.plan.move(item_id, delta)
+        self.plan.move_group(item_id, delta)
+        self.refresh()
+
+    def one_more(self, item_id:str) -> None:
+        self.plan.duplicate(item_id)
+        self.refresh()
+
+    def remove_all(self, item_id:str) -> None:
+        self.plan.remove_group(item_id)
         self.refresh()
 
     def remove(self, item_id:str) -> None:
@@ -523,9 +546,9 @@ class SchedulePanel(QDockWidget):
                         widget.deleteLater()
                 if current is not None:
                     self.cards.addWidget(Card(self, str(current['path']), None, 'now', '現在這鍋', self.picked == current['path']))
-                for k, item in enumerate(queue):
-                    self.cards.addWidget(Card(self, str(item['path']), str(item['id']), 'next' if k == 0 else '', '下一鍋' if k == 0 else '',
-                        self.picked == item['path']))
+                for k, group in enumerate(self.plan.groups()):
+                    self.cards.addWidget(Card(self, str(group['path']), str(group['ids'][0]), 'next' if k == 0 else '',
+                        '下一鍋' if k == 0 else '', self.picked == group['path'], list(group['ids'])))
                 if current is None and not queue:
                     hint = QLabel('還沒有排程。\n按「＋ 加一鍋」從豆單選，\n選好後按「＋ 加入排程」。')
                     hint.setStyleSheet(f'color: {INK_MUTED}; font-size: 13px;')

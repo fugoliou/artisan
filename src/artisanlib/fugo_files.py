@@ -28,13 +28,13 @@ from dataclasses import dataclass, field
 from typing import Any, Final, TYPE_CHECKING
 
 from PyQt6.QtCore import QDate, QFile, QPoint, QPointF, QRectF, QTimer, Qt
-from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDialog, QFileDialog, QGridLayout,
     QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QStackedWidget,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QWidgetAction)
 
 from artisanlib.util import deserialize, getDataDirectory
-from artisanlib.fugo_beans import NO_REGION, build_name, group_key, regions as catalogue_regions, suggest_fields
+from artisanlib.fugo_beans import NO_REGION, build_name, group_key, parse_name, regions as catalogue_regions, suggest_fields
 from artisanlib.fugo_fileindex import (BACKGROUND, INDEX_FILENAME, NO_KG, RECORD, UNTAGGED, FileIndex, curve_points, extract_meta,
     format_seconds, kg_label, kg_sort_key, norm)
 
@@ -65,7 +65,7 @@ from artisanlib.fugo_style import TOOLTIP, key_rules  # pylint: disable=wrong-im
 STYLE: Final[str] = (
     'QDialog, QWidget#fugoFilesRoot { background: #E8EBEA; }'
     f'QWidget {{ font-family: {HAN_FONT}; color: {NAVY}; font-size: 15px; }}'
-    + key_rules('QPushButton') + 'QPushButton { padding: 5px 12px; min-height: 28px; }'
+    + key_rules('QPushButton') + 'QPushButton { padding: 6px 12px; }'   # no min-height here: in a sheet it would undo the fixed size of the tiles
     + key_rules('QPushButton#primary', 'primary', 6) + 'QPushButton#primary { font-size: 20px; padding: 8px; min-height: 40px; }'
     + key_rules('QPushButton#danger', 'danger')
     + key_rules('QPushButton#chip', 'plain', 4, 'cyan')
@@ -1057,6 +1057,19 @@ class FileManagerDialog(QDialog):
         self.selected = []
         self.refresh()
 
+    def _tile_name(self, e:Entry, full:bool) -> str:
+        """What a file tile shows: below a country and a weight only the bean (and version), cut with … if too long."""
+        name = e.name.replace('_', ' ')
+        if not full:
+            parsed = parse_name(e.name)
+            if parsed is not None:
+                name = ' '.join(x for x in (str(parsed['bean']), str(parsed['version'])) if x)
+        font = QFont(self.font())
+        font.setPixelSize(17)
+        font.setWeight(QFont.Weight.DemiBold)
+        metrics = QFontMetrics(font)
+        return metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, self._fit(262) - 28)
+
     def _tile(self, text:str, sub:str, width:int = 200, height:int = 110) -> QPushButton:
         b = QPushButton(f'{text}\n{sub}' if sub else text)
         b.setObjectName('tile')
@@ -1120,10 +1133,10 @@ class FileManagerDialog(QDialog):
             for k, e in enumerate(files):
                 sub = ' ・ '.join(x for x in ((e.kg_group if e.kg is not None else ''), e.date_text[:10] if self.kind == RECORD else
                     format_seconds(e.meta.get('drop_time'))) if x and x != '--:--')
-                tile = self._tile(('★ ' if e.favourite else '') + e.name.replace('_', ' '), sub, self._fit(262), 84)
+                tile = self._tile(('★ ' if e.favourite else '') + self._tile_name(e, searching), sub, self._fit(262), 88)
                 tile.setCheckable(True)
                 tile.setChecked(e.path in self.selected)
-                tile.setStyleSheet('font-size: 15px;')
+                tile.setStyleSheet('font-size: 17px; padding: 2px 6px;')
                 tile.setToolTip(e.name)
                 tile.clicked.connect(lambda _=False, p=e.path: self._select([p]))
                 self.tile_grid.addWidget(tile, k // self._columns(262), k % self._columns(262))

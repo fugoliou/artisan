@@ -272,6 +272,33 @@ class RoastPlan:
             queue[i], queue[j] = queue[j], queue[i]
             self.save()
 
+    def groups(self) -> list[dict[str, Any]]:
+        """The queue with roasts of the same curve that follow each other taken together: [{'path', 'ids'}]."""
+        result:list[dict[str, Any]] = []
+        for item in self.data['queue']:
+            if result and result[-1]['path'] == item['path']:
+                result[-1]['ids'].append(item['id'])
+            else:
+                result.append({'path': item['path'], 'ids': [item['id']]})
+        return result
+
+    def move_group(self, item_id:str, delta:int) -> None:
+        """Moves all roasts of the group holding item_id before the previous (-1) / behind the next (+1) group."""
+        groups = self.groups()
+        i = next((k for k, g in enumerate(groups) if item_id in g['ids']), -1)
+        j = i + (1 if delta > 0 else -1)
+        if i >= 0 and 0 <= j < len(groups):
+            groups[i], groups[j] = groups[j], groups[i]
+            by_id = {item['id']: item for item in self.data['queue']}
+            self.data['queue'] = [by_id[x] for g in groups for x in g['ids']]
+            self.save()
+
+    def remove_group(self, item_id:str) -> None:
+        group = next((g for g in self.groups() if item_id in g['ids']), None)
+        if group is not None:
+            self.data['queue'] = [item for item in self.data['queue'] if item['id'] not in group['ids']]
+            self.save()
+
     def remove(self, item_id:str) -> None:
         i = self._find(item_id)
         if i >= 0:

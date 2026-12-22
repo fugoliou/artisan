@@ -110,3 +110,23 @@ def test_schedule(plan:RoastPlan) -> None:
     for _ in range(4):
         again.start_next()
     assert again.queue() == [] and again.start_next() is None
+
+
+def test_same_bean_in_a_row_is_one_group(tmp_path:Any) -> None:
+    """Roasts of the same curve that follow each other are shown as one card with their number."""
+    from artisanlib.fugo_roastplan import RoastPlan
+    plan = RoastPlan(str(tmp_path / 'plan.json'))
+    a1 = plan.add('a.alog')['id']
+    a2 = plan.add('a.alog')['id']
+    b1 = plan.add('b.alog')['id']
+    a3 = plan.add('a.alog')['id']
+    assert [(g['path'], len(g['ids'])) for g in plan.groups()] == [('a.alog', 2), ('b.alog', 1), ('a.alog', 1)]
+    plan.move_group(b1, -1)   # the single roast goes before the two
+    assert [i['id'] for i in plan.queue()] == [b1, a1, a2, a3]
+    assert [(g['path'], len(g['ids'])) for g in plan.groups()] == [('b.alog', 1), ('a.alog', 3)]   # now three in a row
+    plan.duplicate(a3)        # one more of that bean
+    assert len(plan.groups()[1]['ids']) == 4
+    plan.remove(plan.groups()[1]['ids'][-1])   # one less
+    assert len(plan.groups()[1]['ids']) == 3
+    plan.remove_group(a1)
+    assert [i['id'] for i in plan.queue()] == [b1]
