@@ -59,7 +59,7 @@ HAN_FONT: Final[str] = '"Noto Sans TC", "Microsoft JhengHei", sans-serif'
 MONO_FONT: Final[str] = '"IBM Plex Mono", Consolas, monospace'
 FAVOURITES: Final[str] = '★ 常用'
 
-from artisanlib.fugo_style import key_rules  # pylint: disable=wrong-import-position
+from artisanlib.fugo_style import TOOLTIP, key_rules  # pylint: disable=wrong-import-position
 
 # the look of the design (fugo_brand/fugo_theme.qss): paper white, navy, raised keys, sunken fields
 STYLE: Final[str] = (
@@ -86,7 +86,7 @@ STYLE: Final[str] = (
     'QLabel { background: transparent; }'
     'QMenu { background: #FCFCFA; border: 1px solid #98A1AE; } QMenu::item { padding: 6px 18px; } QMenu::item:selected { background: #BFC5E4; }'
     'QWidget#card { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #FCFCFA,stop:1 #F3F5F3); border: 1px solid #98A1AE; border-radius: 4px; }'
-    'QWidget#header { background: transparent; }')
+    'QWidget#header { background: transparent; }' + TOOLTIP)
 
 
 def brand_file(name:str) -> str:

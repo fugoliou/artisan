@@ -37,6 +37,11 @@ WELL: Final[str] = ('background: #FBFDFE; border: 1px solid #BFC6CC; border-top:
     ' font-family: "IBM Plex Mono", "Consolas"; font-weight: 600; color: #20275E;')
 
 
+# the hint shown when the pointer rests on something: the general text colour of the sheet (navy) must not reach it
+TOOLTIP: Final[str] = ('QToolTip { color: #20275E; background: #FFFFFF; border: 1px solid #20275E; padding: 6px 8px;'
+    ' font-family: "Noto Sans TC", "Microsoft JhengHei"; font-size: 15px; font-weight: 500; }')
+
+
 def brand_dir() -> str:
     """The fugo_brand folder (next to artisan.py, or inside the packaged app)."""
     here = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -60,7 +65,7 @@ def theme() -> str:
                 text = f.read()
             # the rules for the menu bar and the main window are not for a panel
             lines = [line for line in text.splitlines() if not line.startswith(('QMenuBar', 'QMainWindow'))]
-            _theme = '\n'.join(lines).replace('url(images/', 'url(' + folder.replace('\\', '/') + '/')
+            _theme = '\n'.join(lines).replace('url(images/', 'url(' + folder.replace('\\', '/') + '/') + TOOLTIP
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
             _theme = ''
