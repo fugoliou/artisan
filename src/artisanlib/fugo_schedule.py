@@ -250,6 +250,32 @@ class RoastDirector:
             qmc.OffMonitor()   # Artisan ends the recording and saves it if automatic saving is set up
         QTimer.singleShot(300, self._prepare_reset)
 
+    @staticmethod
+    def same_file(a:str, b:str) -> bool:
+        try:
+            return bool(a and b) and os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+        except Exception: # pylint: disable=broad-except
+            return False
+
+    def load_background(self, path:str) -> bool:
+        """Makes this curve file the background, through Artisan's own loader, and checks that it really is.
+        If it is not (file gone, not readable, refused by Artisan) no background is left: False."""
+        aw = self.aw
+        qmc = aw.qmc
+        try:
+            if os.path.isfile(path):
+                aw.loadbackgroundRedraw(path, False, True)
+            if qmc.backgroundprofile is not None and self.same_file(str(qmc.backgroundpath or ''), path):
+                return True
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+        try:
+            aw.deleteBackground()   # not the curve wanted: none at all rather than the one of the roast before
+            qmc.redraw()
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+        return False
+
     def _abort(self, text:str) -> None:
         self.preparing = False
         self.aw.sendmessage(text)
@@ -269,12 +295,20 @@ class RoastDirector:
             if not qmc.reset(redraw=True, soundOn=False):   # Artisan asks to save unsaved data itself
                 self._abort('準備下一鍋已取消')
                 return
-            item = self.plan.start_next()
-            if item is None:
+            queue = self.plan.queue()
+            if not queue:
                 self._abort('排程是空的')
                 return
-            path = str(item['path'])
-            self.aw.loadbackgroundRedraw(path, False, True)
+            path = str(queue[0]['path'])
+            # the curve the parameters come from becomes the background; without it nothing goes on:
+            # the roast before must never be replayed under the name of this one
+            if not self.load_background(path):
+                self.preparing = False
+                self.aw.sendmessage('準備下一鍋已停止：背景曲線沒有載入')
+                QMessageBox.warning(self.aw, '準備下一鍋', f'下一鍋的背景曲線載入不了：\n{path}\n\n'
+                    '舊的背景已經清掉，沒有開始記錄。\n請確認這個檔案還在、打得開，或把它從排程拿掉再加一次。')
+                return
+            self.plan.start_next()
             qmc.title = bean_title(path)   # used by the automatic file name (~title)
             qmc.turn_playback_event_ON()   # a scheduled curve is there to be replayed
             self.aw.updatePlaybackIndicatorSignal.emit()
@@ -835,7 +869,7 @@ class BeanParams(QWidget):
 
     def _toggle(self) -> None:
         self.form.setVisible(not self.form.isVisible())
-        self.playback_panel.suppress_setpoints = self.form.isVisible()   # the list of set points makes room
+        self.playback_panel.suppress_setpoints = False   # the panel scrolls: the list of set points stays below
         self.refresh()
 
     def _section(self, row:int, text:str) -> int:

@@ -36,7 +36,7 @@ from typing import Any, Final, TYPE_CHECKING
 
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QColor, QPen
-from PyQt6.QtWidgets import (QAbstractItemView, QStyledItemDelegate, QBoxLayout, QDockWidget, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+from PyQt6.QtWidgets import (QAbstractItemView, QFrame, QScrollArea, QStyledItemDelegate, QBoxLayout, QDockWidget, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QFileDialog, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from artisanlib.fugo_beans import parse_name, split_version
@@ -742,8 +742,10 @@ class PlaybackController:
                         self.aw.sendmessage(f'修改過的設定點已另存為背景曲線：{os.path.basename(saved)}')
                     else:
                         self.aw.sendmessage('修改過的設定點無法另存：找不到原本的背景曲線檔')
-                    self._restore_originals(keep_executed=False)
-                    self.redraw()
+                    if self._bg_key == (id(qmc.backgroundprofile), str(qmc.backgroundpath), len(qmc.backgroundEvents)):
+                        # (only into the background they were taken from: another one may have been loaded meanwhile)
+                        self._restore_originals(keep_executed=False)
+                        self.redraw()
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
         self._was_start = start
@@ -1266,7 +1268,10 @@ class PlaybackPanel(QDockWidget):
         layout = QVBoxLayout(body)
         layout.setContentsMargins(11, 8, 11, 8)
         layout.setSpacing(6)
+        self.bg_name = QLabel('')   # which curve file is the background right now
+        self.bg_name.setWordWrap(True)
         layout.addWidget(title)
+        layout.addWidget(self.bg_name)
         layout.addWidget(self.status)
         layout.addWidget(self.toggle)
         layout.addWidget(self.hint)
@@ -1277,9 +1282,23 @@ class PlaybackPanel(QDockWidget):
         layout.addWidget(self.setpoints, 1)
         layout.addStretch(0) # takes the room while there are no set points to list
         self.body_layout = layout
-        body.setFixedWidth(334)   # as designed; the room beyond goes to the chart
-        self.setWidget(body)
-        self._corners = corner_frame(body)
+        self.setpoints.setMinimumHeight(190)   # below that the panel scrolls rather than squeezing the list
+        # everything is inside a scroll area: on a low screen, or with the parameters open, nothing is cut off
+        area = QScrollArea()
+        area.setObjectName('fugoPanelScroll')
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setStyleSheet('QScrollArea#fugoPanelScroll { background: #F7F8F6; border: 0; }'
+            'QScrollBar:vertical { width: 10px; background: transparent; margin: 0; }'
+            'QScrollBar::handle:vertical { background: #98A1AE; border-radius: 5px; min-height: 40px; }'
+            'QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }')
+        body.setFixedWidth(334)   # as designed, with or without the scroll bar beside it
+        area.setWidget(body)
+        area.setFixedWidth(346)   # the designed 334 and room for the scroll bar; the room beyond goes to the chart
+        self.scroll_area = area
+        self.setWidget(area)
+        self._corners = corner_frame(area)
 
         # a slider moved by hand is a manual takeover; these Qt signals only fire on user interaction,
         # not when playback moves a slider via aw.moveslider()
@@ -1366,6 +1385,15 @@ class PlaybackPanel(QDockWidget):
                     spin.blockSignals(True)
                     spin.setValue(v)
                     spin.blockSignals(False)
+            path = str(aw.qmc.backgroundpath or '') if aw.qmc.backgroundprofile is not None else ''
+            if path:
+                self.bg_name.setText('背景：' + os.path.splitext(os.path.basename(path))[0])
+                self.bg_name.setToolTip(path)
+                self.bg_name.setStyleSheet('font-size: 14px; font-weight: 700; color: #14658A;')
+            else:
+                self.bg_name.setText('背景：沒有載入')
+                self.bg_name.setToolTip('')
+                self.bg_name.setStyleSheet('font-size: 14px; font-weight: 700; color: #A3192A;')
             has_bg = self.c.has_background_events()
             self.by_temp.setVisible(has_bg and aw.qmc.replayType == 0)
             self.setpoints.setVisible(has_bg and not self.suppress_setpoints)

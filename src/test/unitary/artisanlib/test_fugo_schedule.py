@@ -168,3 +168,37 @@ def test_a_saved_copy_takes_the_parameters_along(director:RoastDirector) -> None
     assert plan.inherit('b', 'a') and plan.params('b')['end_temp'] == 204.0
     plan.set_param('a', 'end_temp', 205.0)
     assert not plan.inherit('b', 'a') and plan.params('b')['end_temp'] == 204.0   # never overwrites
+
+
+def test_the_background_is_the_curve_asked_for_or_none(director:RoastDirector, tmp_path:Any) -> None:
+    """The next roast must never be replayed over the curve of the roast before."""
+    aw = director.aw
+    qmc = aw.qmc
+    wanted = tmp_path / 'next.alog'
+    wanted.write_text('{}')
+    cleared:list[bool] = []
+
+    def delete_background() -> None:
+        qmc.backgroundpath = ''
+        qmc.backgroundprofile = None
+        cleared.append(True)
+
+    aw.deleteBackground = delete_background   # type: ignore[attr-defined]
+    qmc.redraw = lambda *_a, **_k: None   # type: ignore[attr-defined]
+    # Artisan loads it: that is the background
+    def loads(path:str, _quiet:bool, _show:bool) -> None:
+        qmc.backgroundpath = path
+        qmc.backgroundprofile = {'timex': []}
+    aw.loadbackgroundRedraw = loads   # type: ignore[attr-defined]
+    assert director.load_background(str(wanted)) is True
+    assert not cleared
+    # Artisan refuses the file and leaves the one of the roast before: no background rather than the wrong one
+    qmc.backgroundpath = '/roasts/before.alog'
+    aw.loadbackgroundRedraw = lambda *_a: None   # type: ignore[attr-defined]
+    assert director.load_background(str(wanted)) is False
+    assert qmc.backgroundpath == '' and qmc.backgroundprofile is None
+    # the file is gone
+    qmc.backgroundpath = '/roasts/before.alog'
+    qmc.backgroundprofile = {'timex': []}
+    assert director.load_background(str(tmp_path / 'gone.alog')) is False
+    assert qmc.backgroundpath == ''
