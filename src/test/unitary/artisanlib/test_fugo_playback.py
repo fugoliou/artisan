@@ -498,8 +498,9 @@ def test_set_points_go_onto_the_roast_at_their_times_after_charge(ctl:PlaybackCo
     roast = {'timex': [2.0*i for i in range(150)], 'timeindex': [4, 0, 0, 0, 0, 0, 140, 0]}
     # the background has them 90, 90, 190, 290 and 390s after its CHARGE (10s)
     events = ctl.set_points_on_roast(roast)
-    assert [roast['timex'][i] - 8.0 for i in events[:4]] == [90.0, 90.0, 190.0, 290.0]
-    assert events[4] == 149   # beyond the end of the roast: its last reading
+    assert [roast['timex'][i] - 8.0 for i in events[:3]] == [90.0, 90.0, 190.0]
+    # DROP was 272s after CHARGE: what lies beyond goes to the last readings before it, each on its own
+    assert events[3:] == [139, 140]
 
 
 def test_insert_a_set_point_between_two(ctl:PlaybackController) -> None:
@@ -565,3 +566,23 @@ def test_a_temperature_asked_for_is_never_fired_early_and_does_not_creep(ctl:Pla
         ctl.move_group(group, -1, True)
         at = qmc.stemp2B[qmc.backgroundEvents[2]]
         assert start + step <= at < start + step + 0.4
+
+
+def test_saved_on_the_roast_the_table_reads_the_same_by_temperature(ctl:PlaybackController) -> None:
+    """Replaying by temperature the set points go where the roast reached their degree; they stay apart."""
+    qmc:Any = ctl.aw.qmc
+    qmc.replayType = 1
+    shown = [round(qmc.stemp2B[e]) for e in qmc.backgroundEvents]          # 110, 110, 135, 160, 185
+    # this roast: 2s readings, CHARGE at its 3rd, turning point 80C at 60s, then 0.4 C/s (faster than the background)
+    times = [2.0*i for i in range(160)]
+    bt = [200 - 2.0*t if t <= 60 else 80 + (t - 60)*0.4 for t in times]
+    roast = {'timex': times, 'temp2': bt, 'timeindex': [2, 0, 0, 0, 0, 0, 150, 0]}   # DROP at 176C
+    events = ctl.set_points_on_roast(roast)
+    assert [round(bt[k]) for k in events[:4]] == shown[:4]                 # same degrees as in the table
+    assert all(bt[k] >= d for k, d in zip(events[:4], shown[:4], strict=True))   # never below them
+    assert events[0] == events[1] and events[1] < events[2] < events[3] < events[4]
+    assert events[4] == 150                                                # 185C was not reached: at DROP, on its own
+    # two set points the roast did not get to stay two set points
+    qmc.backgroundEvents[3] = 399                                          # ~184.75C
+    events = ctl.set_points_on_roast(roast)
+    assert events[3] == 149 and events[4] == 150

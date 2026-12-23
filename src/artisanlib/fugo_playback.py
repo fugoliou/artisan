@@ -783,21 +783,50 @@ class PlaybackController:
             return None
 
     def set_points_on_roast(self, profile:dict[str, Any]) -> list[int]:
-        """The set points of the table as events of this roast: each at the same time after CHARGE as it has on
-        the background (one beyond the end of the roast goes to its last reading)."""
+        """The set points of the table as events of this roast, so that the table reads the same when the saved
+        curve is loaded: replaying by temperature each goes to the first reading of the roast at or above its
+        degree (those before the turning point, which Artisan replays by time, keep their time after CHARGE);
+        replaying by time each keeps its time after CHARGE. Set points stay apart and in their order, also those
+        the roast did not get to: these end up on its last readings."""
         qmc = self.aw.qmc
         timex = [float(t) for t in profile.get('timex', [])]
-        timeindex = profile.get('timeindex', [0])
-        charge = float(timex[timeindex[0]]) if timex and 0 <= int(timeindex[0]) < len(timex) else 0.0
-        events:list[int] = []
-        for i in range(len(qmc.backgroundEvents)):
-            idx = int(qmc.backgroundEvents[i])
-            t = (float(qmc.timeB[idx]) - self.charge_time()) if 0 <= idx < len(qmc.timeB) else 0.0
-            k = bisect.bisect_left(timex, charge + t)
-            if 0 < k < len(timex) and abs(timex[k - 1] - (charge + t)) <= abs(timex[k] - (charge + t)):
+        if not timex:
+            return [0 for _ in qmc.backgroundEvents]
+        timeindex = list(profile.get('timeindex', [0])) + [0]*8
+        first = int(timeindex[0]) if 0 <= int(timeindex[0]) < len(timex) else 0
+        last = int(timeindex[6]) if first < int(timeindex[6]) < len(timex) else len(timex) - 1
+        charge = timex[first]
+        by_et = qmc.replayType in {2, 4}
+        smooth = getattr(qmc, 'stemp1' if by_et else 'stemp2', [])
+        raw = profile.get('temp1' if by_et else 'temp2', [])
+        temps = [float(v) if v is not None else -1.0 for v in (smooth if len(smooth) == len(timex) else raw)]
+        by_temp = self.by_temperature() and len(temps) == len(timex)
+        tp = min(range(first, last + 1), key=lambda k: temps[k] if temps[k] != -1 else 1e9) if by_temp else first
+        tp_b = self.background_tp() if by_temp else -1
+        series = self.trigger_series() if by_temp else []
+
+        def by_time(idx:int) -> int:
+            t = charge + ((float(qmc.timeB[idx]) - self.charge_time()) if 0 <= idx < len(qmc.timeB) else 0.0)
+            k = bisect.bisect_left(timex, t)
+            if 0 < k < len(timex) and abs(timex[k - 1] - t) <= abs(timex[k] - t):
                 k -= 1
-            events.append(max(0, min(len(timex) - 1, k)))
-        return events
+            return k
+
+        samples = sorted({int(e) for e in qmc.backgroundEvents})
+        placed:list[int] = []
+        for idx in samples:
+            if by_temp and idx > tp_b and 0 <= idx < len(series):
+                target = float(round(float(series[idx])))
+                k = next((j for j in range(tp + 1, last + 1) if temps[j] >= target), last + 1)
+            else:
+                k = by_time(idx)
+            placed.append(max(first if idx >= max(0, qmc.timeindexB[0]) else 0, k))
+        for n in range(1, len(placed)):                      # apart and in order
+            placed[n] = max(placed[n], placed[n - 1] + 1)
+        for n in range(len(placed) - 1, -1, -1):             # none beyond the end of the roast
+            placed[n] = max(0, min(placed[n], last - (len(placed) - 1 - n)))
+        where = dict(zip(samples, placed, strict=True))
+        return [where[int(e)] for e in qmc.backgroundEvents]
 
     def watch_roast_end(self) -> None:
         """Called periodically: on roast end save modified events to a new file and restore the loaded background."""
