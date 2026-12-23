@@ -453,6 +453,36 @@ class PlaybackController:
         self._remap(lambda i: i + 1 if i >= pos else i)
         return pos
 
+    def insert_group(self, after:Sequence[int]|None = None) -> list[int]:
+        """Adds a set point: half way between the one given and the one following it (after the last one: 30s
+        later; none given: after the last one), never before where the roast is now. It starts with the values in
+        force there, one of every type. Returns its event indices, [] if there is no room."""
+        qmc = self.aw.qmc
+        types = self.editable_types()
+        if not types or not qmc.timeB:
+            return []
+        times = [float(t) for t in qmc.timeB]
+        groups = self.groups()
+        if not after and groups:
+            after = groups[-1]
+        last = qmc.timeindexB[6] if qmc.timeindexB[6] > 0 else len(times) - 1
+        low = int(qmc.backgroundEvents[after[0]]) if after else max(0, qmc.timeindexB[0])
+        following = [int(qmc.backgroundEvents[g[0]]) for g in groups if int(qmc.backgroundEvents[g[0]]) > low]
+        if following:
+            sample = bisect.bisect_left(times, (times[low] + times[min(following)]) / 2)
+            high = min(following)
+        else:
+            sample = bisect.bisect_left(times, times[low] + 30)
+            high = last + 1
+        if self.roasting():   # what the roast has passed already cannot be set any more
+            sample = max(sample, bisect.bisect_right(times, self.now() + 2))
+        sample = max(low + 1, sample)
+        if sample >= high or sample > last:
+            return []
+        for etype in types:
+            self.ensure_event(sample, etype)
+        return [i for i in self.event_rows() if qmc.backgroundEvents[i] == sample]
+
     def delete_group(self, group:Sequence[int]) -> None:
         """Removes a set point that was not executed yet. 全部還原 brings it back."""
         if not group or any(self.executed(i) for i in group):
@@ -733,6 +763,7 @@ class PlaybackController:
                 _log.exception(e)
         return target
 
+    _restore_due:bool = False      # the roast ended with edited set points: originals to be put back later
     saved_roast:bool = False       # the last copy saved holds the curve of a roast (else that of the background)
     pending_save:str|None = None   # 另存曲線 asked for while roasting: written once the roast is complete
 
@@ -770,6 +801,12 @@ class PlaybackController:
         qmc = self.aw.qmc
         start = bool(qmc.flagstart)
         try:
+            if self._restore_due and (start or len(qmc.timex) < 10 or qmc.timeindex[0] < 0):
+                self._restore_due = False
+                if self._bg_key == (id(qmc.backgroundprofile), str(qmc.backgroundpath), len(qmc.backgroundEvents)):
+                    # (only into the background they were taken from: another one may have been loaded meanwhile)
+                    self._restore_originals(keep_executed=False)
+                    self.redraw()
             if start and not self._was_start and self._paused_by_us:
                 # a new roast starts: a manual takeover of the previous roast must not silently disable playback
                 self.resume_playback()
@@ -784,10 +821,9 @@ class PlaybackController:
                             else '設定點已另存為背景曲線（這一鍋沒有可存的曲線，用的是原本的背景曲線）：') + os.path.basename(saved))
                     else:
                         self.aw.sendmessage('修改過的設定點無法另存：找不到原本的背景曲線檔')
-                    if self._bg_key == (id(qmc.backgroundprofile), str(qmc.backgroundpath), len(qmc.backgroundEvents)):
-                        # (only into the background they were taken from: another one may have been loaded meanwhile)
-                        self._restore_originals(keep_executed=False)
-                        self.redraw()
+                # the table stays as edited while the roast is on screen, so 另存曲線 pressed now still saves it
+                # (hold times included); the originals come back when the roast is cleared or the next one starts
+                self._restore_due = self.any_modified()
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
         self._was_start = start
@@ -887,6 +923,11 @@ class SetpointList(QWidget):
         self.save_as = QPushButton('另存曲線')
         self.save_as.setToolTip('把現在的設定點（修改、刪除、定時）存成一個新的背景曲線檔')
         self.save_as.clicked.connect(lambda _=False: self._save_as())
+        self.insert = QPushButton('＋ 插入')
+        self.insert.setToolTip('在選取的設定點後面插入一個新的設定點（沒選就加在最後）。\n先帶入當時的數值，再用下面的 − ＋ 調整時間／溫度和各項數值。')
+        self.insert.clicked.connect(lambda _=False: self._insert())
+        foot.setSpacing(6)
+        foot.addWidget(self.insert, 1)
         foot.addWidget(self.save_as, 1)
         foot.addWidget(self.restore, 1)
 
@@ -1086,6 +1127,18 @@ class SetpointList(QWidget):
     def _delete(self) -> None:
         self.c.delete_group(self._selected_group())
         self._selected = None
+        self._groups = []
+        self._built = None
+        self._redraw_timer.start()
+        self.refresh()
+
+    def _insert(self) -> None:
+        group = self.c.insert_group(self._selected_group() or None)
+        if not group:
+            QMessageBox.information(self, '插入設定點', '這裡插不進去：和下一個設定點之間沒有空位，或已經超過曲線的結尾。\n'
+                '請選另一個設定點再插入，或先把下一個設定點往後移。')
+            return
+        self._selected = group[0]
         self._groups = []
         self._built = None
         self._redraw_timer.start()

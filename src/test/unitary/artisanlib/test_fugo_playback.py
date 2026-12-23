@@ -208,7 +208,11 @@ def test_save_modified_background_after_drop(ctl:PlaybackController, tmp_path:An
     assert new['specialeventsvalue'][3] == 5.5
     assert new['roastUUID'] != 'abc'
     assert new['title'] == 'x'
-    # loaded background is back to the original and playback is on again for the next roast
+    # the table stays as edited while the roast is on screen; once it is cleared the loaded background is back
+    # to the original, and playback is on again for the next roast
+    assert qmc.backgroundEvents == [100, 100, 200, 300, 420]
+    qmc.timeindex[0] = -1
+    ctl.watch_roast_end()
     assert qmc.backgroundEvents == [100, 100, 200, 300, 400]
     assert qmc.backgroundEvalues[3] == 6.0
     assert qmc.backgroundPlaybackEvents
@@ -496,3 +500,49 @@ def test_set_points_go_onto_the_roast_at_their_times_after_charge(ctl:PlaybackCo
     events = ctl.set_points_on_roast(roast)
     assert [roast['timex'][i] - 8.0 for i in events[:4]] == [90.0, 90.0, 190.0, 290.0]
     assert events[4] == 149   # beyond the end of the roast: its last reading
+
+
+def test_insert_a_set_point_between_two(ctl:PlaybackController) -> None:
+    qmc:Any = ctl.aw.qmc
+    first = ctl.groups()[0]                       # at sample 100, the next one at 200
+    new = ctl.insert_group(first)
+    assert [qmc.backgroundEvents[i] for i in new] == [150, 150]          # half way, one event per type
+    assert sorted(qmc.backgroundEtypes[i] for i in new) == [0, 3]
+    assert [ctl.event_value(i) for i in sorted(new, key=lambda i: qmc.backgroundEtypes[i])] == [70, 90]   # the values in force
+    assert list(qmc.backgroundEvents) == sorted(qmc.backgroundEvents)    # Artisan relies on the order
+    assert ctl.any_modified()
+    # none given: after the last one, 30s later
+    assert [qmc.backgroundEvents[i] for i in ctl.insert_group()][0] == 430
+    # no room between two neighbours
+    qmc.backgroundEvents[:] = [100, 101]
+    qmc.backgroundEtypes[:] = [0, 0]
+    qmc.backgroundEvalues[:] = [5.0, 6.0]
+    qmc.backgroundEStrings[:] = ['', '']
+    ctl._bg_key = None
+    ctl.sync_background()
+    assert ctl.insert_group(ctl.groups()[0]) == []
+
+def test_insert_never_before_where_the_roast_is(ctl:PlaybackController) -> None:
+    qmc:Any = ctl.aw.qmc
+    start_roast(ctl, 180.0)
+    new = ctl.insert_group(ctl.groups()[0])       # half way would be 150: the roast is at ctl.now() already
+    assert new == [] or qmc.timeB[qmc.backgroundEvents[new[0]]] > ctl.now()
+
+def test_the_edited_table_stays_until_the_roast_is_cleared(ctl:PlaybackController) -> None:
+    """另存曲線 pressed after the roast must still find the hold times and the changes."""
+    qmc:Any = ctl.aw.qmc
+    group = ctl.groups()[1]
+    ctl.set_hold(group, 120)
+    start_roast(ctl, 20.0)
+    ctl.watch_roast_end()
+    qmc.timex = [float(i) for i in range(400)]
+    qmc.flagstart = False                         # roast over (no DROP marked: nothing is saved by itself)
+    ctl.watch_roast_end()
+    assert ctl.hold_seconds(ctl.groups()[1]) == 120
+    ctl.watch_roast_end()
+    assert ctl.hold_seconds(ctl.groups()[1]) == 120
+    qmc.timex = []                                # RESET: the roast is gone, the originals come back
+    qmc.timeindex[0] = -1
+    ctl.watch_roast_end()
+    assert ctl.hold_seconds(ctl.groups()[1]) == 0
+    assert not ctl.any_modified()
