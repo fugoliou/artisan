@@ -546,3 +546,22 @@ def test_the_edited_table_stays_until_the_roast_is_cleared(ctl:PlaybackControlle
     ctl.watch_roast_end()
     assert ctl.hold_seconds(ctl.groups()[1]) == 0
     assert not ctl.any_modified()
+
+
+def test_a_temperature_asked_for_is_never_fired_early_and_does_not_creep(ctl:PlaybackController) -> None:
+    """By temperature the set point sits on the first background reading at or above the full degree shown."""
+    qmc:Any = ctl.aw.qmc
+    qmc.replayType = 1
+    # readings 0.4 degrees apart, none of them on a full degree: 100.3, 100.7, 101.1 ...
+    qmc.temp2B = [200 - (100/60)*t if t <= 60 else 100.3 + (t - 61)*0.4 for t in range(600)]
+    qmc.stemp2B = list(qmc.temp2B)
+    group = [2]                                   # the event at sample 200
+    start = round(qmc.stemp2B[qmc.backgroundEvents[2]])
+    for step in range(1, 6):                      # five times +1: five degrees, not more
+        ctl.move_group(group, 1, True)
+        at = qmc.stemp2B[qmc.backgroundEvents[2]]
+        assert start + step <= at < start + step + 0.4
+    for step in range(4, -1, -1):                 # and back down: again on the degree, never below it
+        ctl.move_group(group, -1, True)
+        at = qmc.stemp2B[qmc.backgroundEvents[2]]
+        assert start + step <= at < start + step + 0.4

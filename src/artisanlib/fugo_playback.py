@@ -672,7 +672,10 @@ class PlaybackController:
             series = self.trigger_series()
             if not 0 <= idx < len(series):
                 return
-            target = float(series[idx]) + delta
+            # the set point goes to the first reading of the background at or above the full degree wanted:
+            # Artisan fires it once the bean is as warm as that reading, so never before the temperature shown,
+            # and stepping or typing lands on the degree asked for (no creeping by the spacing of the readings)
+            target = float(round(float(series[idx]) + delta))
             new_idx = idx
             if delta > 0:
                 new_idx = upper
@@ -681,11 +684,11 @@ class PlaybackController:
                         new_idx = j
                         break
             elif delta < 0:
-                new_idx = lower
+                new_idx = max(lower, idx - 1)
                 for j in range(min(idx - 1, len(series) - 1), lower - 1, -1):
-                    if float(series[j]) <= target:
-                        new_idx = j
+                    if float(series[j]) < target:
                         break
+                    new_idx = j
             new_idx = max(lower, min(upper, new_idx))
         else:
             new_idx = move_event_index([float(t) for t in qmc.timeB], idx, delta, lower, upper)
