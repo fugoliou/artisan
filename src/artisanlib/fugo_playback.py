@@ -28,6 +28,7 @@
 
 import bisect
 import logging
+import math
 import os
 import time
 import re
@@ -37,7 +38,7 @@ from typing import Any, Final, TYPE_CHECKING
 
 from PyQt6.QtCore import QTimer, Qt
 from PyQt6.QtGui import QColor, QPen
-from PyQt6.QtWidgets import (QAbstractItemView, QFrame, QScrollArea, QStyledItemDelegate, QBoxLayout, QDockWidget, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
+from PyQt6.QtWidgets import (QAbstractItemView, QDoubleSpinBox, QFrame, QScrollArea, QStyledItemDelegate, QBoxLayout, QDockWidget, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
     QFileDialog, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from artisanlib.fugo_beans import parse_name, split_version
@@ -683,7 +684,23 @@ class PlaybackController:
                 lower = max(lower, bisect.bisect_right([float(t) for t in qmc.timeB], self.now() + 1))
         return lower, upper
 
-    def move_group(self, group:Sequence[int], delta:float, by_temp:bool = False) -> None:
+    @staticmethod
+    def _first_reading_at(series:Sequence[float], idx:int, target:float, lower:int, upper:int) -> int:
+        """Sample of the first reading at or above target, looking from idx along the rising curve."""
+        current = float(series[idx])
+        if target > current:
+            for j in range(idx + 1, min(upper, len(series) - 1) + 1):
+                if float(series[j]) >= target:
+                    return j
+            return upper
+        new_idx = idx
+        for j in range(min(idx - 1, len(series) - 1), lower - 1, -1):
+            if float(series[j]) < target:
+                break
+            new_idx = j
+        return new_idx
+
+    def move_group(self, group:Sequence[int], delta:float, by_temp:bool = False, target:float|None = None) -> None:
         """Moves a set point by delta seconds, or by delta degrees of the background temperature.
         It cannot pass its neighbours of the same type, the point the roast is at or DROP."""
         if not group or any(self.executed(i) for i in group):
@@ -697,23 +714,18 @@ class PlaybackController:
             series = self.trigger_series()
             if not 0 <= idx < len(series):
                 return
-            # the set point goes to the first reading of the background at or above the full degree wanted:
-            # Artisan fires it once the bean is as warm as that reading, so never before the temperature shown,
-            # and stepping or typing lands on the degree asked for (no creeping by the spacing of the readings)
-            target = float(round(float(series[idx]) + delta))
-            new_idx = idx
-            if delta > 0:
-                new_idx = upper
-                for j in range(idx + 1, min(upper, len(series) - 1) + 1):
-                    if float(series[j]) >= target:
-                        new_idx = j
-                        break
-            elif delta < 0:
-                new_idx = max(lower, idx - 1)
-                for j in range(min(idx - 1, len(series) - 1), lower - 1, -1):
-                    if float(series[j]) < target:
-                        break
-                    new_idx = j
+            # the set point goes to the first reading of the background at or above the temperature wanted:
+            # Artisan fires it once the bean is as warm as that reading, so never before the temperature shown.
+            # A step goes to the next full degree (no creeping by the spacing of the readings); a typed
+            # temperature (target) is taken as it is, to the tenth of a degree.
+            current = float(series[idx])
+            if target is None:
+                target = (math.floor(current + 1e-9) + delta) if delta > 0 else (math.ceil(current - 1e-9) + delta)
+            new_idx = self._first_reading_at(series, idx, float(target), lower, upper)
+            if new_idx == idx and delta < 0:   # already the first reading at that degree: one degree further down
+                new_idx = self._first_reading_at(series, idx, float(target) - 1, lower, upper)
+                if new_idx == idx:
+                    new_idx = max(lower, idx - 1)
             new_idx = max(lower, min(upper, new_idx))
         else:
             new_idx = move_event_index([float(t) for t in qmc.timeB], idx, delta, lower, upper)
@@ -841,7 +853,7 @@ class PlaybackController:
         placed:list[int] = []
         for idx in samples:
             if by_temp and idx > tp_b and 0 <= idx < len(series):
-                target = float(round(float(series[idx])))
+                target = round(float(series[idx]), 1)
                 k = next((j for j in range(tp + 1, last + 1) if temps[j] >= target), last + 1)
             else:
                 k = by_time(idx)
@@ -1116,12 +1128,14 @@ class SetpointList(QWidget):
 
     def _number_fields(self, row:int, group:list[int]) -> None:
         """The values of the selected row can be typed: tap a number, type, Enter."""
-        style = (f'QSpinBox {{ font-family: {MONO_FONT}; font-size: 17px; font-weight: 600; color: {NAVY}; background: #FBFDFE;'
+        style = (f'QAbstractSpinBox {{ font-family: {MONO_FONT}; font-size: 17px; font-weight: 600; color: {NAVY}; background: #FBFDFE;'
             ' border: 1px solid #BFC6CC; border-top: 2px solid #98A1AE; border-radius: 5px; padding: 0; margin: 3px 2px;'
             ' min-width: 0; min-height: 0; }')
 
-        def field(key:Any, col:int, low:int, high:int, suffix:str, name:str, action:Any) -> None:
-            spin = QSpinBox()
+        def field(key:Any, col:int, low:int, high:int, suffix:str, name:str, action:Any, decimals:int = 0) -> None:
+            spin:Any = QDoubleSpinBox() if decimals else QSpinBox()
+            if decimals:
+                spin.setDecimals(decimals)
             spin.setRange(low, high)
             spin.setSuffix(suffix)
             spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
@@ -1129,23 +1143,25 @@ class SetpointList(QWidget):
             spin.setKeyboardTracking(False)   # acts on Enter or on leaving the field, not on every key
             spin.setAccessibleName(name)
             spin.setToolTip(f'點一下直接輸入{name}，按 Enter 確定')
-            spin.setStyleSheet(style)
+            spin.setStyleSheet(style + ('QAbstractSpinBox { font-size: 15px; margin: 3px 0px; }' if decimals else ''))
             spin.valueChanged.connect(action)
             self.table.setCellWidget(row, col, spin)
             self._cells[key] = spin
 
         if self.c.by_temperature():
-            field('trigger', 1, 0, 300, '°', '溫度', self._type_temp)
+            field('trigger', 1, 0, 300, '°', '溫度', self._type_temp, 1)
         for k, etype in enumerate(self._types):
             field(etype, 2 + k, int(self.aw.eventslidermin[etype]), int(self.aw.eventslidermax[etype]), '',
                 self.aw.qmc.Betypesf(etype), lambda v, t=etype: self._set_type_value(t, v))
         field('hold', 2 + len(self._types), 0, HOLD_MAX, ' 秒', '定時（秒）', self._type_hold)
 
-    def _type_temp(self, value:int) -> None:
+    def _type_temp(self, value:float) -> None:
         group = self._selected_group()
         temp = self.c.event_temp(group[0]) if group else None
-        if temp is not None and round(temp) != value:
-            self._move(value - temp, True)
+        if temp is not None and abs(round(temp, 1) - value) >= 0.05:
+            self.c.move_group(group, value - temp, True, target=round(float(value), 1))
+            self._redraw_timer.start()
+            self.refresh()
 
     def _type_hold(self, value:int) -> None:
         group = self._selected_group()
@@ -1153,8 +1169,8 @@ class SetpointList(QWidget):
             self._change_hold(value - self.c.hold_seconds(group))
 
     @staticmethod
-    def _show_number(spin:QSpinBox, value:int) -> None:
-        if not spin.hasFocus() and spin.value() != value:
+    def _show_number(spin:Any, value:float) -> None:
+        if not spin.hasFocus() and abs(spin.value() - value) > 1e-6:
             spin.blockSignals(True)
             spin.setValue(value)
             spin.blockSignals(False)
@@ -1297,7 +1313,7 @@ class SetpointList(QWidget):
                 temp = self.c.event_temp(group[0])
                 own = {qmc.backgroundEtypes[i]: self.c.event_value(i) for i in group}
                 last.update(own)
-                texts = [format_time(self.c.event_time(group[0])), '--' if temp is None else f'{temp:.0f}°']
+                texts = [format_time(self.c.event_time(group[0])), '--' if temp is None else f'{temp:.1f}°']
                 texts += [str(last[t]) if t in last else '–' for t in self._types]
                 hold = self.c.hold_seconds(group)
                 if self._with_hold:
@@ -1305,7 +1321,7 @@ class SetpointList(QWidget):
                 is_selected = pos == selected_pos
                 if is_selected and self._cells:
                     if 'trigger' in self._cells and temp is not None:
-                        self._show_number(self._cells['trigger'], int(round(temp)))
+                        self._show_number(self._cells['trigger'], round(temp, 1))
                     for t in self._types:
                         if t in self._cells and t in last:
                             self._show_number(self._cells[t], int(last[t]))

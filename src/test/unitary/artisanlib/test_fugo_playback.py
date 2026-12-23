@@ -557,7 +557,8 @@ def test_a_temperature_asked_for_is_never_fired_early_and_does_not_creep(ctl:Pla
     qmc.temp2B = [200 - (100/60)*t if t <= 60 else 100.3 + (t - 61)*0.4 for t in range(600)]
     qmc.stemp2B = list(qmc.temp2B)
     group = [2]                                   # the event at sample 200
-    start = round(qmc.stemp2B[qmc.backgroundEvents[2]])
+    import math
+    start = math.floor(qmc.stemp2B[qmc.backgroundEvents[2]])
     for step in range(1, 6):                      # five times +1: five degrees, not more
         ctl.move_group(group, 1, True)
         at = qmc.stemp2B[qmc.backgroundEvents[2]]
@@ -600,3 +601,16 @@ def test_the_panel_tells_which_roast_the_curve_is_of() -> None:
     assert differs and '#540' in text and '不是檔名那一鍋' in text
     assert curve_origin(old, '衣索比亞_冰山美梨_5kg') == ('曲線：12/23 18:41 烘的 #540', False)
     assert curve_origin(None, 'x') == ('', False)
+
+
+def test_a_typed_temperature_is_taken_to_the_tenth(ctl:PlaybackController) -> None:
+    qmc:Any = ctl.aw.qmc
+    qmc.replayType = 1
+    qmc.temp2B = [200 - (100/60)*t if t <= 60 else 100.3 + (t - 61)*0.4 for t in range(600)]
+    qmc.stemp2B = list(qmc.temp2B)
+    now = qmc.stemp2B[qmc.backgroundEvents[2]]
+    for wanted in (now + 3.2, now - 2.6):
+        wanted = round(wanted, 1)
+        ctl.move_group([2], wanted - qmc.stemp2B[qmc.backgroundEvents[2]], True, target=wanted)
+        at = qmc.stemp2B[qmc.backgroundEvents[2]]
+        assert wanted - 1e-6 <= at < wanted + 0.4
