@@ -32,6 +32,7 @@ import math
 import os
 import time
 import re
+import shutil
 import uuid
 from collections.abc import Sequence
 from typing import Any, Final, TYPE_CHECKING
@@ -42,7 +43,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QDoubleSpinBox, QFrame, QScrollA
     QFileDialog, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from artisanlib.fugo_beans import parse_name, split_version
-from artisanlib.util import deserialize, serialize, decodeLocalStrict, encodeLocalStrict
+from artisanlib.util import deserialize, serialize, decodeLocalStrict, encodeLocalStrict, getDataDirectory
 
 if TYPE_CHECKING:
     from artisanlib.main import ApplicationWindow # pylint: disable=unused-import
@@ -113,6 +114,23 @@ def move_event_index(times:Sequence[float], idx:int, delta_seconds:float, lower:
         new_idx = idx + (1 if delta_seconds > 0 else -1)
     new_idx = max(lower, min(upper, new_idx))
     return new_idx if lower <= upper else idx
+
+
+BACKUP_FOLDER: Final[str] = 'fugo_backups'
+
+def backup_curve(path:str) -> str|None:
+    """Copies a curve file that is about to be written over into Artisan's data folder (outside the folders the
+    file manager lists). Returns the path of the copy, None if it could not be made."""
+    try:
+        folder = os.path.join(getDataDirectory() or os.path.dirname(path), BACKUP_FOLDER)
+        os.makedirs(folder, exist_ok=True)
+        stem, ext = os.path.splitext(os.path.basename(path))
+        target = os.path.join(folder, f"{stem}_{time.strftime('%Y%m%d_%H%M%S')}{ext}")
+        shutil.copy2(path, target)
+        return target
+    except Exception as e: # pylint: disable=broad-except
+        _log.exception(e)
+        return None
 
 
 def curve_origin(profile:Any, stem:str) -> tuple[str, bool]:
@@ -795,6 +813,11 @@ class PlaybackController:
         if isinstance(profile.get('etypes'), list): # the copy carries the current names (火電 -> 火力)
             profile['etypes'] = [encodeLocalStrict(NAME_ALIASES.get(decodeLocalStrict(n), decodeLocalStrict(n))) for n in profile['etypes']]
         profile['roastUUID'] = uuid.uuid4().hex # a profile of its own
+        self.backup = None
+        if os.path.isfile(target):   # a file written over (the original, if asked for) is kept as a backup first
+            self.backup = backup_curve(target)
+            if self.backup is None:
+                return None          # no backup, no overwriting
         serialize(target, profile)
         if saved_copy_hook is not None:
             try:
@@ -804,6 +827,7 @@ class PlaybackController:
         return target
 
     _restore_due:bool = False      # the roast ended with edited set points: originals to be put back later
+    backup:str|None = None         # where the file written over by the last save was kept
     saved_roast:bool = False       # the last copy saved holds the curve of a roast (else that of the background)
     pending_save:str|None = None   # 另存曲線 asked for while roasting: written once the roast is complete
 
@@ -885,7 +909,9 @@ class PlaybackController:
                 pending, self.pending_save = self.pending_save, None
                 if pending is not None or (qmc.timeindex[6] > 0 and self.any_modified()):
                     saved = self.save_modified_background(pending)
-                    if saved is not None:
+                    if saved is not None and self.backup is not None:
+                        self.aw.sendmessage(f'已覆蓋 {os.path.basename(saved)}（這一鍋的曲線和設定點）；原本的內容備份在 {self.backup}')
+                    elif saved is not None:
                         self.aw.sendmessage(('這一鍋的曲線和設定點已另存為背景曲線：' if self.saved_roast
                             else '設定點已另存為背景曲線（這一鍋沒有可存的曲線，用的是原本的背景曲線）：') + os.path.basename(saved))
                     else:
@@ -1223,18 +1249,37 @@ class SetpointList(QWidget):
         if suggestion is None:
             QMessageBox.information(self, '另存曲線', '找不到目前的背景曲線檔，無法另存。')
             return
-        target, _filter = QFileDialog.getSaveFileName(self, '另存曲線', suggestion, 'Artisan (*.alog)')
-        if not target:
-            return
-        if not target.lower().endswith('.alog'):
-            target += '.alog'
-        if os.path.abspath(target) == os.path.abspath(str(self.aw.qmc.backgroundpath)):
-            QMessageBox.information(self, '另存曲線', '請用另一個檔名，原本的曲線檔不會被覆蓋。')
+        original = str(self.aw.qmc.backgroundpath)
+        box = QMessageBox(self)
+        box.setWindowTitle('另存曲線')
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(f'要怎麼存？\n\n覆蓋原檔：{os.path.basename(original)}\n'
+            '　排程裡後面用這個檔的每一鍋，都會照新的版本烘。\n　原本的內容會先留一份備份。\n\n'
+            f'另存新檔：{os.path.basename(suggestion)}\n　原檔不動，新版本是另一個檔。')
+        over = box.addButton('覆蓋原檔', QMessageBox.ButtonRole.DestructiveRole)
+        new = box.addButton('另存新檔', QMessageBox.ButtonRole.AcceptRole)
+        box.addButton('取消', QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(new)
+        box.exec()
+        overwrite = box.clickedButton() is over
+        if overwrite:
+            target = original
+        elif box.clickedButton() is new:
+            target, _filter = QFileDialog.getSaveFileName(self, '另存曲線', suggestion, 'Artisan (*.alog)')
+            if not target:
+                return
+            if not target.lower().endswith('.alog'):
+                target += '.alog'
+            if os.path.abspath(target) == os.path.abspath(original):
+                QMessageBox.information(self, '另存曲線', '這是原本的曲線檔。要覆蓋它請再按一次「另存曲線」，選「覆蓋原檔」。')
+                return
+        else:
             return
         if self.aw.qmc.flagstart:   # the curve of this roast is complete only when it is over
             self.c.pending_save = target
             QMessageBox.information(self, '另存曲線', '這一鍋還在烘，曲線要等結束才完整。\n'
-                f'已經記下來：結束記錄後會自動存成\n{os.path.basename(target)}\n'
+                + (f'已經記下來：結束記錄後會覆蓋原檔\n{os.path.basename(target)}\n（原本的內容會先備份）\n' if overwrite
+                    else f'已經記下來：結束記錄後會自動存成\n{os.path.basename(target)}\n') +
                 '內容是這一鍋的溫度曲線，加上到時候設定點表的內容。')
             self.refresh()
             return
@@ -1242,8 +1287,11 @@ class SetpointList(QWidget):
         if saved is None:
             QMessageBox.warning(self, '另存曲線', '另存失敗。')
             return
+        if self.c.backup is not None:
+            self.aw.sendmessage(f'已覆蓋 {os.path.basename(saved)}；原本的內容備份在 {self.c.backup}')
         if self.c.saved_roast:
-            self.aw.sendmessage(f'這一鍋的曲線和設定點已另存為背景曲線：{os.path.basename(saved)}')
+            if self.c.backup is None:
+                self.aw.sendmessage(f'這一鍋的曲線和設定點已另存為背景曲線：{os.path.basename(saved)}')
         else:
             self.aw.sendmessage(f'設定點已另存為背景曲線：{os.path.basename(saved)}')
             QMessageBox.information(self, '另存曲線', '目前沒有烘好的一鍋可以存，\n所以存的是原本的背景曲線加上設定點表。\n\n'
