@@ -263,6 +263,9 @@ class RoastDirector:
         aw = self.aw
         qmc = aw.qmc
         try:
+            panel = getattr(fugo_playback, '_panel', None)
+            if panel is not None:   # edits of the background before are not carried into this one
+                panel.c._restore_due = False   # pylint: disable=protected-access
             if os.path.isfile(path):
                 aw.loadbackgroundRedraw(path, False, True)
             if qmc.backgroundprofile is not None and self.same_file(str(qmc.backgroundpath or ''), path):

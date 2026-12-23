@@ -586,3 +586,17 @@ def test_saved_on_the_roast_the_table_reads_the_same_by_temperature(ctl:Playback
     qmc.backgroundEvents[3] = 399                                          # ~184.75C
     events = ctl.set_points_on_roast(roast)
     assert events[3] == 149 and events[4] == 150
+
+
+def test_the_panel_tells_which_roast_the_curve_is_of() -> None:
+    from artisanlib.fugo_playback import curve_origin
+    import time as _time
+    epoch = int(_time.mktime((2026, 12, 23, 18, 41, 0, 0, 0, -1)))
+    own = {'roastbatchnr': 593, 'roastbatchprefix': '#', 'roastepoch': epoch}
+    assert curve_origin(own, '衣索比亞_冰山美梨_5kg_#593') == ('曲線：12/23 18:41 烘的 #593', False)
+    # named after batch 593 but holding the curve of batch 540: said so
+    old = {'roastbatchnr': 540, 'roastbatchprefix': '#', 'roastepoch': epoch}
+    text, differs = curve_origin(old, '衣索比亞_冰山美梨_5kg_#593')
+    assert differs and '#540' in text and '不是檔名那一鍋' in text
+    assert curve_origin(old, '衣索比亞_冰山美梨_5kg') == ('曲線：12/23 18:41 烘的 #540', False)
+    assert curve_origin(None, 'x') == ('', False)

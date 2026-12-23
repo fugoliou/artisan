@@ -29,6 +29,7 @@
 import bisect
 import logging
 import os
+import time
 import re
 import uuid
 from collections.abc import Sequence
@@ -111,6 +112,30 @@ def move_event_index(times:Sequence[float], idx:int, delta_seconds:float, lower:
         new_idx = idx + (1 if delta_seconds > 0 else -1)
     new_idx = max(lower, min(upper, new_idx))
     return new_idx if lower <= upper else idx
+
+
+def curve_origin(profile:Any, stem:str) -> tuple[str, bool]:
+    """Which roast the temperature curve of a background is of: ('曲線：12/23 18:41 烘的 #593', False). The flag
+    is True if the file is named after a batch (…_#593) but holds the curve of another roast."""
+    try:
+        if not isinstance(profile, dict):
+            return '', False
+        nr = int(profile.get('roastbatchnr') or 0)
+        batch = f"{decodeLocalStrict(profile.get('roastbatchprefix') or '')}{nr}" if nr else ''
+        when = ''
+        epoch = profile.get('roastepoch')
+        if epoch:
+            t = time.localtime(int(epoch))
+            when = f'{t.tm_mon}/{t.tm_mday} {t.tm_hour:02d}:{t.tm_min:02d}'
+        text = '曲線：' + ' '.join(x for x in (when, '烘的' if when else '', batch) if x) if (when or batch) else ''
+        named = re.search(r'_#?(\d+)(?:_\d+)?$', stem)
+        differs = bool(named and nr and int(named.group(1)) != nr)
+        if differs:
+            text += '（不是檔名那一鍋）'
+        return text, differs
+    except Exception as e: # pylint: disable=broad-except
+        _log.exception(e)
+        return '', False
 
 
 saved_copy_hook:Any = None   # called with (source path, target path) after a copy of the background was saved
@@ -1526,9 +1551,11 @@ class PlaybackPanel(QDockWidget):
                     spin.blockSignals(False)
             path = str(aw.qmc.backgroundpath or '') if aw.qmc.backgroundprofile is not None else ''
             if path:
-                self.bg_name.setText('背景：' + os.path.splitext(os.path.basename(path))[0])
+                stem = os.path.splitext(os.path.basename(path))[0]
+                roast, differs = curve_origin(aw.qmc.backgroundprofile, stem)
+                self.bg_name.setText(f'背景：{stem}' + (f'\n{roast}' if roast else ''))
                 self.bg_name.setToolTip(path)
-                self.bg_name.setStyleSheet('font-size: 14px; font-weight: 700; color: #14658A;')
+                self.bg_name.setStyleSheet('font-size: 14px; font-weight: 700; color: ' + ('#A3192A;' if differs else '#14658A;'))
             else:
                 self.bg_name.setText('背景：沒有載入')
                 self.bg_name.setToolTip('')
