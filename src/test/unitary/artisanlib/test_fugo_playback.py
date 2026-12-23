@@ -486,3 +486,13 @@ def test_every_set_point_gets_every_value(ctl:PlaybackController) -> None:
     assert not ctl.any_modified() and not ctl.sync_background()
     ctl.set_event_value(0, 50)                       # the first air value changes: the later set points keep theirs
     assert [ctl.event_value(i) for i in range(8) if q.backgroundEtypes[i] == 0][1:] == [70, 70, 80]
+
+
+def test_set_points_go_onto_the_roast_at_their_times_after_charge(ctl:PlaybackController) -> None:
+    """另存曲線 saves the curve of the roast done: the set points keep their times after CHARGE."""
+    # a roast sampled every 2s, CHARGE at its 5th reading (8s), 150 readings (ends 290s after CHARGE)
+    roast = {'timex': [2.0*i for i in range(150)], 'timeindex': [4, 0, 0, 0, 0, 0, 140, 0]}
+    # the background has them 90, 90, 190, 290 and 390s after its CHARGE (10s)
+    events = ctl.set_points_on_roast(roast)
+    assert [roast['timex'][i] - 8.0 for i in events[:4]] == [90.0, 90.0, 190.0, 290.0]
+    assert events[4] == 149   # beyond the end of the roast: its last reading

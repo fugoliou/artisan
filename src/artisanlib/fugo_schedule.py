@@ -292,6 +292,12 @@ class RoastDirector:
                 self._wait_ticks = self._wait_ticks + 1 if busy else 60
                 QTimer.singleShot(250, self._prepare_reset)
                 return
+            try:   # the curve of the roast just ended is saved with its set points before the reset clears it
+                panel = getattr(fugo_playback, '_panel', None)
+                if panel is not None:
+                    panel.c.watch_roast_end()
+            except Exception as e: # pylint: disable=broad-except
+                _log.exception(e)
             if not qmc.reset(redraw=True, soundOn=False):   # Artisan asks to save unsaved data itself
                 self._abort('準備下一鍋已取消')
                 return

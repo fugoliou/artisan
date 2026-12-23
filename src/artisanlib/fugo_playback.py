@@ -707,10 +707,18 @@ class PlaybackController:
             target = self.modified_background_path()
         if target is None:
             return None
-        profile = deserialize(str(qmc.backgroundpath))
+        self.saved_roast = False
+        profile = self.roast_profile()
+        if profile is not None:
+            # the curve saved is the roast just done, with the set points of the table at their times after CHARGE
+            events = self.set_points_on_roast(profile)
+            self.saved_roast = True
+        else:   # no roast in memory (set points edited before roasting): the curve of the background itself
+            profile = deserialize(str(qmc.backgroundpath))
+            events = [int(e) for e in qmc.backgroundEvents]
         if not profile:
             return None
-        profile['specialevents'] = [int(e) for e in qmc.backgroundEvents]
+        profile['specialevents'] = events
         profile['specialeventstype'] = [int(t) for t in qmc.backgroundEtypes]
         profile['specialeventsvalue'] = [float(v) for v in qmc.backgroundEvalues]
         profile['specialeventsStrings'] = [encodeLocalStrict(s) for s in qmc.backgroundEStrings]
@@ -725,6 +733,38 @@ class PlaybackController:
                 _log.exception(e)
         return target
 
+    saved_roast:bool = False       # the last copy saved holds the curve of a roast (else that of the background)
+    pending_save:str|None = None   # 另存曲線 asked for while roasting: written once the roast is complete
+
+    def roast_profile(self) -> dict[str, Any]|None:
+        """The roast in memory, once it is over: its curves are what a saved copy holds. None while there is none
+        (nothing recorded, no CHARGE) or while it is still running."""
+        qmc = self.aw.qmc
+        try:
+            if qmc.flagstart or len(qmc.timex) < 10 or qmc.timeindex[0] < 0:
+                return None
+            return dict(self.aw.getProfile())
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+            return None
+
+    def set_points_on_roast(self, profile:dict[str, Any]) -> list[int]:
+        """The set points of the table as events of this roast: each at the same time after CHARGE as it has on
+        the background (one beyond the end of the roast goes to its last reading)."""
+        qmc = self.aw.qmc
+        timex = [float(t) for t in profile.get('timex', [])]
+        timeindex = profile.get('timeindex', [0])
+        charge = float(timex[timeindex[0]]) if timex and 0 <= int(timeindex[0]) < len(timex) else 0.0
+        events:list[int] = []
+        for i in range(len(qmc.backgroundEvents)):
+            idx = int(qmc.backgroundEvents[i])
+            t = (float(qmc.timeB[idx]) - self.charge_time()) if 0 <= idx < len(qmc.timeB) else 0.0
+            k = bisect.bisect_left(timex, charge + t)
+            if 0 < k < len(timex) and abs(timex[k - 1] - (charge + t)) <= abs(timex[k] - (charge + t)):
+                k -= 1
+            events.append(max(0, min(len(timex) - 1, k)))
+        return events
+
     def watch_roast_end(self) -> None:
         """Called periodically: on roast end save modified events to a new file and restore the loaded background."""
         qmc = self.aw.qmc
@@ -736,10 +776,12 @@ class PlaybackController:
             if self._was_start and not start:
                 if self._paused_by_us:
                     self.resume_playback()
-                if qmc.timeindex[6] > 0 and self.any_modified():
-                    saved = self.save_modified_background()
+                pending, self.pending_save = self.pending_save, None
+                if pending is not None or (qmc.timeindex[6] > 0 and self.any_modified()):
+                    saved = self.save_modified_background(pending)
                     if saved is not None:
-                        self.aw.sendmessage(f'修改過的設定點已另存為背景曲線：{os.path.basename(saved)}')
+                        self.aw.sendmessage(('這一鍋的曲線和設定點已另存為背景曲線：' if self.saved_roast
+                            else '設定點已另存為背景曲線（這一鍋沒有可存的曲線，用的是原本的背景曲線）：') + os.path.basename(saved))
                     else:
                         self.aw.sendmessage('修改過的設定點無法另存：找不到原本的背景曲線檔')
                     if self._bg_key == (id(qmc.backgroundprofile), str(qmc.backgroundpath), len(qmc.backgroundEvents)):
@@ -1063,11 +1105,23 @@ class SetpointList(QWidget):
         if os.path.abspath(target) == os.path.abspath(str(self.aw.qmc.backgroundpath)):
             QMessageBox.information(self, '另存曲線', '請用另一個檔名，原本的曲線檔不會被覆蓋。')
             return
+        if self.aw.qmc.flagstart:   # the curve of this roast is complete only when it is over
+            self.c.pending_save = target
+            QMessageBox.information(self, '另存曲線', '這一鍋還在烘，曲線要等結束才完整。\n'
+                f'已經記下來：結束記錄後會自動存成\n{os.path.basename(target)}\n'
+                '內容是這一鍋的溫度曲線，加上到時候設定點表的內容。')
+            self.refresh()
+            return
         saved = self.c.save_modified_background(target)
         if saved is None:
             QMessageBox.warning(self, '另存曲線', '另存失敗。')
             return
-        self.aw.sendmessage(f'設定點已另存為背景曲線：{os.path.basename(saved)}')
+        if self.c.saved_roast:
+            self.aw.sendmessage(f'這一鍋的曲線和設定點已另存為背景曲線：{os.path.basename(saved)}')
+        else:
+            self.aw.sendmessage(f'設定點已另存為背景曲線：{os.path.basename(saved)}')
+            QMessageBox.information(self, '另存曲線', '目前沒有烘好的一鍋可以存，\n所以存的是原本的背景曲線加上設定點表。\n\n'
+                '要存當次的曲線：烘完、還沒按 RESET 或「準備下一鍋」之前按「另存曲線」，\n或在烘焙中先按，結束時會自動存。')
         if not self.aw.qmc.flagstart:
             self.aw.loadbackgroundRedraw(saved, False, True)   # go on with the saved curve
         self.refresh()
