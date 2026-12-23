@@ -1000,8 +1000,13 @@ class SetpointList(QWidget):
         if hh is not None:
             hh.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
             hh.setSectionsClickable(False)
+            hh.setMinimumSectionSize(30)
+            # time and temperature get the room they need (-00:06, 156.4°); the values share the rest
+            for column, width in ((0, 68), (1, 72)):
+                hh.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+                self.table.setColumnWidth(column, width)
         self.table.setStyleSheet('QTableWidget { border: 1px solid #BFC6CC; border-radius: 0; background: #FFFFFF;'
-            f' font-family: {MONO_FONT}; font-size: 18px; font-weight: 600; }}'
+            f' font-family: {MONO_FONT}; font-size: 16px; font-weight: 600; }}'
             'QHeaderView::section { background: #EDEFEE; border: none; border-bottom: 1px solid #98A1AE; padding: 2px; min-height: 26px;'
             f' color: #3C4766; font-family: {HAN_FONT}; font-size: 14px; font-weight: 700; }}')
         self.table.cellClicked.connect(self._clicked)
@@ -1154,7 +1159,7 @@ class SetpointList(QWidget):
 
     def _number_fields(self, row:int, group:list[int]) -> None:
         """The values of the selected row can be typed: tap a number, type, Enter."""
-        style = (f'QAbstractSpinBox {{ font-family: {MONO_FONT}; font-size: 17px; font-weight: 600; color: {NAVY}; background: #FBFDFE;'
+        style = (f'QAbstractSpinBox {{ font-family: {MONO_FONT}; font-size: 16px; font-weight: 600; color: {NAVY}; background: #FBFDFE;'
             ' border: 1px solid #BFC6CC; border-top: 2px solid #98A1AE; border-radius: 5px; padding: 0; margin: 3px 2px;'
             ' min-width: 0; min-height: 0; }')
 
@@ -1169,7 +1174,7 @@ class SetpointList(QWidget):
             spin.setKeyboardTracking(False)   # acts on Enter or on leaving the field, not on every key
             spin.setAccessibleName(name)
             spin.setToolTip(f'點一下直接輸入{name}，按 Enter 確定')
-            spin.setStyleSheet(style + ('QAbstractSpinBox { font-size: 15px; margin: 3px 0px; }' if decimals else ''))
+            spin.setStyleSheet(style + ('QAbstractSpinBox { font-size: 14px; margin: 3px 0px; }' if decimals else ''))
             spin.valueChanged.connect(action)
             self.table.setCellWidget(row, col, spin)
             self._cells[key] = spin
@@ -1497,7 +1502,8 @@ class PlaybackPanel(QDockWidget):
         layout.setContentsMargins(11, 8, 11, 8)
         layout.setSpacing(6)
         self.bg_name = QLabel('')   # which curve file is the background right now
-        self.bg_name.setWordWrap(True)
+        self.bg_name.setWordWrap(False)
+        self.bg_name.setStyleSheet('font-size: 14px; font-weight: 700; color: #14658A;')
         layout.addWidget(title)
         layout.addWidget(self.bg_name)
         layout.addWidget(self.status)
@@ -1617,7 +1623,10 @@ class PlaybackPanel(QDockWidget):
             if path:
                 stem = os.path.splitext(os.path.basename(path))[0]
                 roast, differs = curve_origin(aw.qmc.backgroundprofile, stem)
-                self.bg_name.setText(f'背景：{stem}' + (f'\n{roast}' if roast else ''))
+                metrics = self.bg_name.fontMetrics()   # one line each: a long bean name is shortened in the middle
+                room = max(120, self.bg_name.width() - 4)
+                self.bg_name.setText(metrics.elidedText(f'背景：{stem}', Qt.TextElideMode.ElideMiddle, room)
+                    + (f'\n{metrics.elidedText(roast, Qt.TextElideMode.ElideRight, room)}' if roast else ''))
                 self.bg_name.setToolTip(path)
                 self.bg_name.setStyleSheet('font-size: 14px; font-weight: 700; color: ' + ('#A3192A;' if differs else '#14658A;'))
             else:

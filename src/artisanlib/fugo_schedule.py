@@ -979,7 +979,8 @@ class BeanParams(QWidget):
                 return
             p = self.plan.params(self.key)
             arrow = '▾' if self.form.isVisible() else '▸'
-            self.head.setText(f'{arrow}　{bean_title(path)} 的參數\n{self.schedule.brief(path)}')
+            name = self.head.fontMetrics().elidedText(bean_title(path), Qt.TextElideMode.ElideMiddle, max(80, self.head.width() - 110))
+            self.head.setText(f'{arrow}　{name} 的參數\n{self.schedule.brief(path)}')
             self.head.setToolTip(self.schedule.summary(path))
             if not self.form.isVisible():
                 return
