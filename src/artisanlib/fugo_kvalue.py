@@ -127,7 +127,9 @@ LOG_HEAD: Final[tuple[str, ...]] = ('日期', '結束時間', '批次', '豆名'
     '豆溫積分', '風溫積分', '豆溫平均', '風溫平均', '起點豆溫', '終點豆溫', 'K值',
     '背景豆溫積分', '背景風溫積分', '背景K值', '背景檔',
     # (added later, at the end, so that lists begun earlier keep their columns)
-    '升溫率(度/分)', '一爆(入豆後秒)', '下豆(入豆後秒)', '一爆到下豆(秒)', '一爆豆溫', '下豆溫')
+    '升溫率(度/分)', '一爆(入豆後秒)', '下豆(入豆後秒)', '一爆到下豆(秒)', '一爆豆溫', '下豆溫',
+    # the stretch from first crack to DROP, to be set against the stretch after the turning point
+    '一爆後升溫(度)', '一爆後升溫率(度/分)', '一爆後豆溫積分', '一爆後風溫積分', '一爆後豆溫平均', '一爆後風溫平均')
 
 
 def _plain(text:Any) -> str:
@@ -141,17 +143,39 @@ def _plain(text:Any) -> str:
     return text
 
 
-def phases(timex:Sequence[float], bt:Sequence[float], timeindex:Sequence[int]) -> dict[str, Any]:
-    """First crack and DROP of a roast: seconds after CHARGE, the time between them and the bean temperatures.
-    A value is None if the mark is missing."""
+def phases(timex:Sequence[float], bt:Sequence[float], timeindex:Sequence[int], et:Sequence[float]|None = None) -> dict[str, Any]:
+    """First crack and DROP of a roast: seconds after CHARGE, the time between them and the bean temperatures;
+    and of the stretch between them the rise of the bean temperature, its rate, and the integrals and means
+    of bean and (if given) exhaust temperature. A value is None if a mark is missing."""
     marks = list(timeindex) + [0]*8
     n = min(len(timex), len(bt))
     charge, fc, drop = int(marks[0]), int(marks[2]), int(marks[6])
     def at(i:int) -> float|None:
         return timex[i] - timex[charge] if 0 <= charge < n and 0 < i < n else None
     fc_t, drop_t = at(fc), at(drop)
-    return {'fc': fc_t, 'drop': drop_t, 'dev': (drop_t - fc_t) if fc_t is not None and drop_t is not None and drop_t > fc_t else None,
-        'fc_bt': float(bt[fc]) if fc_t is not None else None, 'drop_bt': float(bt[drop]) if drop_t is not None else None}
+    result:dict[str, Any] = {'fc': fc_t, 'drop': drop_t,
+        'dev': (drop_t - fc_t) if fc_t is not None and drop_t is not None and drop_t > fc_t else None,
+        'fc_bt': float(bt[fc]) if fc_t is not None else None, 'drop_bt': float(bt[drop]) if drop_t is not None else None,
+        'dev_rise': None, 'dev_rate': None, 'dev_bt_area': None, 'dev_et_area': None, 'dev_bt_mean': None, 'dev_et_mean': None}
+    if result['dev'] is not None and result['dev'] > 0:
+        minutes = result['dev'] / 60.0
+        result['dev_rise'] = float(bt[drop]) - float(bt[fc])
+        result['dev_rate'] = result['dev_rise'] / minutes
+        def area(series:Sequence[float]) -> float|None:
+            total = 0.0
+            for i in range(fc, drop):
+                a, b = series[i], series[i + 1]
+                if a is None or b is None or a == -1 or b == -1:
+                    return None
+                total += (a + b) / 2 * (timex[i + 1] - timex[i])
+            return total / 60.0
+        result['dev_bt_area'] = area(bt)
+        if et is not None and len(et) >= n:
+            result['dev_et_area'] = area(et)
+        for name in ('bt', 'et'):
+            if result[f'dev_{name}_area'] is not None:
+                result[f'dev_{name}_mean'] = result[f'dev_{name}_area'] / minutes
+    return result
 
 
 def _row(when:str, clock:str, batch:str, bean:str, roast:dict[str, Any], background:dict[str, Any]|None,
@@ -166,7 +190,9 @@ def _row(when:str, clock:str, batch:str, bean:str, roast:dict[str, Any], backgro
         f"{roast['bt_start']:.1f}", f"{roast['bt_end']:.1f}", f"{roast['k']:.3f}",
         number(b.get('bt_area')), number(b.get('et_area')), number(b.get('k'), 3), background_name,
         number(rise, 2), number(m.get('fc'), 0), number(m.get('drop'), 0), number(m.get('dev'), 0),
-        number(m.get('fc_bt')), number(m.get('drop_bt'))]
+        number(m.get('fc_bt')), number(m.get('drop_bt')),
+        number(m.get('dev_rise')), number(m.get('dev_rate'), 2), number(m.get('dev_bt_area')), number(m.get('dev_et_area')),
+        number(m.get('dev_bt_mean')), number(m.get('dev_et_mean'))]
 
 
 def log_row(folder:str, when:str, clock:str, batch:str, bean:str, roast:dict[str, Any], background:dict[str, Any]|None,
@@ -219,7 +245,7 @@ def rebuild_log(folder:str, load:Any) -> tuple[str, int]:
                 nr = int(p.get('roastbatchnr') or 0)
                 batch = f"{p.get('roastbatchprefix') or ''}{nr}" if nr else ''
                 rows.append((epoch, _row(time.strftime('%Y-%m-%d', end), time.strftime('%H:%M', end), batch,
-                    _plain(p.get('title')), roast, None, os.path.splitext(name)[0], phases(timex, bt, marks))))
+                    _plain(p.get('title')), roast, None, os.path.splitext(name)[0], phases(timex, bt, marks, et))))
             except Exception:   # pylint: disable=broad-except
                 continue        # a file that cannot be read is left out
     path = os.path.join(folder, LOG_ALL_NAME)

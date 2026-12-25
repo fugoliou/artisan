@@ -88,16 +88,21 @@ def test_first_crack_to_drop_goes_into_the_list_and_older_lists_get_the_new_head
     marks = phases(times, bt, [0, 0, 300, 0, 0, 0, 390, 0])
     assert marks['fc'] == 300 and marks['drop'] == 390 and marks['dev'] == 90
     assert phases(times, bt, [0, 0, 0, 0, 0, 0, 390, 0])['dev'] is None       # first crack not marked
+    full = phases(times, bt, [0, 0, 300, 0, 0, 0, 390, 0], et)
+    assert math.isclose(full['dev_rise'], bt[390] - bt[300]) and math.isclose(full['dev_rate'], (bt[390] - bt[300]) / 1.5)
+    assert math.isclose(full['dev_bt_mean'], sum(bt[300:391]) / 91, rel_tol=0.001) and bt[300] < full['dev_bt_mean'] < bt[390]
+    assert math.isclose(full['dev_et_area'], full['dev_et_mean'] * 1.5) and marks['dev_et_area'] is None
     path = os.path.join(str(tmp_path), LOG_NAME)
     with open(path, 'w', encoding='utf-8-sig', newline='') as f:              # a list of the version before
         f.write(','.join(LOG_HEAD[:18]) + '\r\n' + ','.join(['x']*18) + '\r\n')
     a = k_value(times, et, bt, 0)
     assert a
-    log_row(str(tmp_path), '2026-12-26', '10:00', '#641', '花魁', a, None, '', marks)
+    log_row(str(tmp_path), '2026-12-26', '10:00', '#641', '花魁', a, None, '', full)
     with open(path, encoding='utf-8-sig', newline='') as f:
         rows = list(csv.reader(f))
     assert rows[0] == list(LOG_HEAD) and len(rows) == 3 and rows[1] == ['x']*18
     named = dict(zip(rows[0], rows[2], strict=True))
+    assert float(named['一爆後升溫率(度/分)']) > 0 and float(named['一爆後風溫積分']) > float(named['一爆後豆溫積分']) > 0
     assert named['一爆到下豆(秒)'] == '90' and named['一爆(入豆後秒)'] == '300' and float(named['升溫率(度/分)']) > 0
 
 

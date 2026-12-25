@@ -906,7 +906,7 @@ class PlaybackController:
             batch = f'{qmc.roastbatchprefix}{qmc.roastbatchnr}' if qmc.roastbatchnr else ''
             name = os.path.splitext(os.path.basename(str(qmc.backgroundpath or '')))[0]
             log_row(folder, time.strftime('%Y-%m-%d', now), time.strftime('%H:%M', now), batch, str(qmc.title or ''),
-                roast, background, name, phases(qmc.timex, qmc.temp2, qmc.timeindex))
+                roast, background, name, phases(qmc.timex, qmc.temp2, qmc.timeindex, qmc.temp1))
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
