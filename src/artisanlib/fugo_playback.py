@@ -48,6 +48,7 @@ from artisanlib.util import deserialize, serialize, decodeLocalStrict, encodeLoc
 if TYPE_CHECKING:
     from artisanlib.main import ApplicationWindow # pylint: disable=unused-import
 
+from artisanlib.fugo_kvalue import k_pair, k_text
 from artisanlib.fugo_style import (GREEN, GREEN_EDGE, ROW_CHANGED, ROW_DONE, ROW_DONE_TEXT, ROW_EDIT, corner_frame, panel_sheet,
     set_props)
 
@@ -1405,6 +1406,19 @@ class SetpointList(QWidget):
             _log.exception(e)
 
 
+def k_values(qmc:Any) -> tuple[dict[str, Any]|None, dict[str, Any]|None]:
+    """K value of the roast in memory and of the background, over the same stretch (see fugo_kvalue.py)."""
+    roast = (qmc.timex, qmc.temp1, qmc.temp2, int(qmc.timeindex[0]), int(qmc.timeindex[6]),
+        list(zip([int(i) for i in qmc.specialevents], [int(t) for t in qmc.specialeventstype],
+            [float(v) for v in qmc.specialeventsvalue], strict=False)))
+    background = None
+    if qmc.backgroundprofile is not None and len(qmc.timeB) > 0:
+        background = (qmc.timeB, qmc.temp1B, qmc.temp2B, int(qmc.timeindexB[0]), int(qmc.timeindexB[6]),
+            list(zip([int(i) for i in qmc.backgroundEvents], [int(t) for t in qmc.backgroundEtypes],
+                [float(v) for v in qmc.backgroundEvalues], strict=False)))
+    return k_pair(roast, background)
+
+
 def hide_plus_icon(aw:'ApplicationWindow') -> None:
     """The account icon at the left of Artisan's top row (its artisan.plus service) is not used here: hidden.
     The service itself is untouched; it stays reachable in Artisan's menu."""
@@ -1506,6 +1520,17 @@ class PlaybackPanel(QDockWidget):
         self.bg_name.setStyleSheet('font-size: 14px; font-weight: 700; color: #14658A;')
         layout.addWidget(title)
         layout.addWidget(self.bg_name)
+        self.k_line = QLabel('')   # K value of the stretch with fixed fire and air after the turning point
+        self.k_line.setStyleSheet(f'font-family: {MONO_FONT}; font-size: 14px; font-weight: 600; color: {NAVY};'
+            ' background: #EEF1F4; border: 1px solid #BFC6CC; border-radius: 4px; padding: 3px 6px;')
+        self.k_line.setToolTip('回溫點後 45 秒起，到火力／風量第一次改變為止（最長 5 分鐘）這一段：\n'
+            'K值 = 豆溫上升度數 ÷（出風溫 − 豆溫）對時間的積分，單位是每分鐘。\n'
+            'K值低：這一鍋的豆子比較難吸熱（量多、含水高、密度高）。\n'
+            '出風均溫低：同樣的火力風量下，燃燒供熱比較弱（瓦斯壓力、環境溫度）。\n'
+            '括號是和背景曲線同一段相比的差。')
+        self.k_line.setVisible(False)
+        self._k_key:Any = None
+        layout.addWidget(self.k_line)
         layout.addWidget(self.status)
         layout.addWidget(self.toggle)
         layout.addWidget(self.hint)
@@ -1595,6 +1620,21 @@ class PlaybackPanel(QDockWidget):
             self.c.set_slider(n, value)
             self.refresh()
 
+    def _refresh_k(self) -> None:
+        qmc = self.aw.qmc
+        key = (len(qmc.timex), len(qmc.specialevents), int(qmc.timeindex[0]), int(qmc.timeindex[6]),
+            id(qmc.backgroundprofile), len(qmc.backgroundEvents))
+        if key == self._k_key:
+            return
+        self._k_key = key
+        try:
+            text = k_text(*k_values(qmc))
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+            text = ''
+        self.k_line.setText(text)
+        self.k_line.setVisible(bool(text))
+
     def refresh(self) -> None:
         try:
             aw = self.aw
@@ -1633,6 +1673,7 @@ class PlaybackPanel(QDockWidget):
                 self.bg_name.setText('背景：沒有載入')
                 self.bg_name.setToolTip('')
                 self.bg_name.setStyleSheet('font-size: 14px; font-weight: 700; color: #A3192A;')
+            self._refresh_k()
             has_bg = self.c.has_background_events()
             self.by_temp.setVisible(has_bg and aw.qmc.replayType == 0)
             self.setpoints.setVisible(has_bg and not self.suppress_setpoints)
