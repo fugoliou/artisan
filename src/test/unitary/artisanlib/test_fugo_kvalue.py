@@ -1,6 +1,6 @@
 """K value of the stretch with fixed settings after the turning point (FUGO CAFFÈ customisation)."""
 import math
-from artisanlib.fugo_kvalue import LOG_HEAD, LOG_NAME, first_change, phases, rebuild_log, k_pair, k_text, k_value, log_row, turning_point
+from artisanlib.fugo_kvalue import LOG_HEAD, LOG_NAME, STAGE_KEYS, fire_type, first_change, halves, phases, rebuild_log, three_stages, k_pair, k_text, k_value, log_row, turning_point
 
 
 def roast(k:float, et_level:float = 200.0, n:int = 400) -> tuple[list[float], list[float], list[float]]:
@@ -124,3 +124,29 @@ def test_the_list_is_worked_out_anew_from_the_roast_records(tmp_path:object) -> 
         rows = list(csv.DictReader(f))
     assert [r['批次'] for r in rows] == ['#625', '#626']                      # in the order they were roasted
     assert rows[0]['一爆到下豆(秒)'] == '100' and rows[1]['一爆到下豆(秒)'] == '90' and rows[1]['檔名'] == 'a'
+
+
+def test_the_roast_in_three_stages() -> None:
+    assert fire_type(['風量', '滾筒', 'Damper', '火電']) == 3 and fire_type(['Burner', 'Air']) == 0 and fire_type(None) == 3
+    # 一段 60..240 s at 18 degrees/min, small fire to 300 s at 6, big fire to first crack at 480 s rising faster and
+    # faster, then 6 degrees/min easing off to DROP at 600 s
+    times = [float(i) for i in range(601)]
+    bt = [150.0 - i for i in range(61)]
+    for i in range(61, 601):
+        rate = 18 if i <= 240 else 6 if i <= 300 else 10 + (i - 300) / 30 if i <= 480 else 8 - (i - 480) / 30
+        bt.append(bt[-1] + rate / 60)
+    et = [b + 60 for b in bt]
+    events = [(0, 3, 11.0), (0, 0, 7.5), (240, 3, 4.0), (300, 3, 9.0), (480, 3, 5.0)]
+    marks = [0, 0, 480, 0, 0, 0, 600, 0]
+    roast = k_value(times, et, bt, 0, 600, events)
+    assert roast and round(roast['end']) == 240
+    s = three_stages(times, et, bt, marks, events, 3, roast, {'dev_time': 110, 'end_temp': bt[600] - 0.5})
+    assert set(s) == set(STAGE_KEYS)
+    assert math.isclose(s['s1_curve'], 0, abs_tol=0.01) and math.isclose(s['s1_first'], 18, abs_tol=0.01)
+    assert s['low_seconds'] == 60 and s['refire'] == 300 and math.isclose(s['refire_bt'], bt[300]) and s['s2_seconds'] == 180
+    assert s['s2_second'] > s['s2_first'] and s['s2_curve'] > 2 and s['s2_first'] < s['s2_rate'] < s['s2_second']
+    assert s['s3_curve'] < -1 and s['dev_error'] == 10 and math.isclose(s['end_error'], 0.5)
+    assert halves(times, bt, 300, 310) is None
+    # the fire never turned up again: no second stage, the third one still told
+    s = three_stages(times, et, bt, marks, [(0, 3, 11.0), (240, 3, 4.0)], 3, roast)
+    assert s['refire'] is None and s['s2_rate'] is None and s['s3_curve'] < -1 and s['dev_error'] is None

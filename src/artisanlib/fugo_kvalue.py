@@ -129,7 +129,14 @@ LOG_HEAD: Final[tuple[str, ...]] = ('日期', '結束時間', '批次', '豆名'
     # (added later, at the end, so that lists begun earlier keep their columns)
     '升溫率(度/分)', '一爆(入豆後秒)', '下豆(入豆後秒)', '一爆到下豆(秒)', '一爆豆溫', '下豆溫',
     # the stretch from first crack to DROP, to be set against the stretch after the turning point
-    '一爆後升溫(度)', '一爆後升溫率(度/分)', '一爆後豆溫積分', '一爆後風溫積分', '一爆後豆溫平均', '一爆後風溫平均')
+    '一爆後升溫(度)', '一爆後升溫率(度/分)', '一爆後豆溫積分', '一爆後風溫積分', '一爆後豆溫平均', '一爆後風溫平均',
+    # the roast in three stages: 一段 = turning point -> first change, 二段 = fire up again -> first crack,
+    # 三段 = first crack -> DROP. 曲率 = rate of the second half minus rate of the first half (度/分)
+    '一段前半升溫率', '一段後半升溫率', '一段曲率',
+    '小火時間(秒)', '重新大火(入豆後秒)', '重新大火豆溫', '重新大火風溫', '二段長度(秒)', '二段升溫率(度/分)',
+    '二段前半升溫率', '二段後半升溫率', '二段曲率', '二段風溫平均',
+    '三段前半升溫率', '三段後半升溫率', '三段曲率',
+    '目標發展時間(秒)', '發展時間誤差(秒)', '目標下豆溫', '下豆溫誤差(度)')
 
 
 def _plain(text:Any) -> str:
@@ -178,6 +185,91 @@ def phases(timex:Sequence[float], bt:Sequence[float], timeindex:Sequence[int], e
     return result
 
 
+STAGE_KEYS: Final[tuple[str, ...]] = ('s1_first', 's1_second', 's1_curve', 'low_seconds', 'refire', 'refire_bt', 'refire_et',
+    's2_seconds', 's2_rate', 's2_first', 's2_second', 's2_curve', 's2_et_mean', 's3_first', 's3_second', 's3_curve',
+    'dev_target', 'dev_error', 'end_target', 'end_error')
+
+
+def fire_type(etypes:Sequence[Any]|None) -> int:
+    """Which of the event types is the fire (the burner), by its name; the fourth one if no name tells."""
+    for i, name in enumerate(list(etypes or [])[:4]):
+        if _plain(name).strip().lower() in {'火力', '火電', 'burner', 'heater', 'gas', 'power'}:
+            return i
+    return 3
+
+
+def halves(timex:Sequence[float], bt:Sequence[float], a:int, b:int) -> tuple[float, float, float]|None:
+    """Rate of rise (degrees/minute) of the first and of the second half of a stretch of samples, and how much
+    the second is above the first: the bend of the curve. None if the stretch is too short."""
+    if not 0 <= a < b < min(len(timex), len(bt)) or timex[b] - timex[a] < 20:
+        return None
+    middle = (timex[a] + timex[b]) / 2
+    m = min(range(a, b + 1), key=lambda i: abs(timex[i] - middle))
+    if m in {a, b}:
+        return None
+    first = (bt[m] - bt[a]) / (timex[m] - timex[a]) * 60
+    second = (bt[b] - bt[m]) / (timex[b] - timex[m]) * 60
+    return first, second, second - first
+
+
+def three_stages(timex:Sequence[float], et:Sequence[float], bt:Sequence[float], timeindex:Sequence[int],
+        events:Sequence[tuple[int, int, float]], fire:int, roast:dict[str, Any]|None,
+        params:dict[str, Any]|None = None) -> dict[str, Any]:
+    """The roast in three stages. 一段: the stretch with fixed settings after the turning point (roast, of k_value()).
+    二段: from the fire being turned up again, after it was turned down at the end of 一段, to first crack.
+    三段: first crack to DROP, with the errors against the targets of the curve (params: dev_time, end_temp).
+    What cannot be told is None."""
+    result:dict[str, Any] = dict.fromkeys(STAGE_KEYS)
+    marks = list(timeindex) + [0]*8
+    n = min(len(timex), len(bt), len(et))
+    charge, fc, drop = int(marks[0]), int(marks[2]), int(marks[6])
+    if not 0 <= charge < n:
+        return result
+    def sample(seconds:float) -> int:
+        return next((i for i in range(charge, n) if timex[i] - timex[charge] >= seconds), n - 1)
+    def fill(prefix:str, a:int, b:int) -> None:
+        h = halves(timex, bt, a, b)
+        if h is not None:
+            result[f'{prefix}_first'], result[f'{prefix}_second'], result[f'{prefix}_curve'] = h
+    end1 = None
+    if roast is not None:
+        end1 = sample(roast['end'])
+        fill('s1', sample(roast['start']), end1)
+    if end1 is not None and 0 < fc < n:
+        # the fire after 一段: down first, then the first time it goes up again
+        level, lowered, again = None, None, None
+        for idx, etype, value in sorted(events):
+            if etype != fire:
+                continue
+            if level is not None and idx >= end1 and idx < fc:
+                if value < level - 1e-6 and lowered is None:
+                    lowered = idx
+                elif value > level + 1e-6 and lowered is not None:
+                    again = idx
+                    break
+            level = value
+        if again is not None and 0 <= again < fc:
+            seconds = timex[fc] - timex[again]
+            result['low_seconds'] = timex[again] - timex[lowered] if lowered is not None else None
+            result['refire'] = timex[again] - timex[charge]
+            result['refire_bt'], result['refire_et'] = float(bt[again]), float(et[again])
+            if seconds > 0:
+                result['s2_seconds'] = seconds
+                result['s2_rate'] = (bt[fc] - bt[again]) / seconds * 60
+                result['s2_et_mean'] = sum((et[i] + et[i + 1]) / 2 * (timex[i + 1] - timex[i]) for i in range(again, fc)) / seconds
+                fill('s2', again, fc)
+    if 0 < fc < drop < n:
+        fill('s3', fc, drop)
+        p = params or {}
+        if p.get('dev_time'):
+            result['dev_target'] = float(p['dev_time'])
+            result['dev_error'] = (timex[drop] - timex[fc]) - float(p['dev_time'])
+        if p.get('end_temp'):
+            result['end_target'] = float(p['end_temp'])
+            result['end_error'] = float(bt[drop]) - float(p['end_temp'])
+    return result
+
+
 def _row(when:str, clock:str, batch:str, bean:str, roast:dict[str, Any], background:dict[str, Any]|None,
         background_name:str, marks:dict[str, Any]|None) -> list[Any]:
     b = background or {}
@@ -192,7 +284,9 @@ def _row(when:str, clock:str, batch:str, bean:str, roast:dict[str, Any], backgro
         number(rise, 2), number(m.get('fc'), 0), number(m.get('drop'), 0), number(m.get('dev'), 0),
         number(m.get('fc_bt')), number(m.get('drop_bt')),
         number(m.get('dev_rise')), number(m.get('dev_rate'), 2), number(m.get('dev_bt_area')), number(m.get('dev_et_area')),
-        number(m.get('dev_bt_mean')), number(m.get('dev_et_mean'))]
+        number(m.get('dev_bt_mean')), number(m.get('dev_et_mean')),
+        *[number(m.get(k), 0 if k in {'low_seconds', 'refire', 's2_seconds', 'dev_target', 'dev_error'} else
+            1 if k in {'refire_bt', 'refire_et', 's2_et_mean', 'end_target', 'end_error'} else 2) for k in STAGE_KEYS]]
 
 
 def log_row(folder:str, when:str, clock:str, batch:str, bean:str, roast:dict[str, Any], background:dict[str, Any]|None,
@@ -217,9 +311,10 @@ def log_row(folder:str, when:str, clock:str, batch:str, bean:str, roast:dict[str
     return path
 
 
-def rebuild_log(folder:str, load:Any) -> tuple[str, int]:
+def rebuild_log(folder:str, load:Any, targets:Any = None) -> tuple[str, int]:
     """Works out the list anew from every roast record (.alog) in a folder and the folders in it, into
-    FUGO_積分紀錄_全部.csv: also the roasts done before the list was kept. load(path) reads a profile.
+    FUGO_積分紀錄_全部.csv: also the roasts done before the list was kept. load(path) reads a profile;
+    targets(profile), if given, tells the parameters (dev_time, end_temp) the roast was done with, or None.
     Returns the path and the number of roasts listed."""
     import csv    # pylint: disable=import-outside-toplevel
     import os     # pylint: disable=import-outside-toplevel
@@ -244,8 +339,11 @@ def rebuild_log(folder:str, load:Any) -> tuple[str, int]:
                 end = time.localtime(epoch + (timex[-1] - timex[0] if timex else 0))
                 nr = int(p.get('roastbatchnr') or 0)
                 batch = f"{p.get('roastbatchprefix') or ''}{nr}" if nr else ''
+                stages = phases(timex, bt, marks, et)
+                stages.update(three_stages(timex, et, bt, marks, events, fire_type(p.get('etypes')), roast,
+                    targets(p) if targets is not None else None))
                 rows.append((epoch, _row(time.strftime('%Y-%m-%d', end), time.strftime('%H:%M', end), batch,
-                    _plain(p.get('title')), roast, None, os.path.splitext(name)[0], phases(timex, bt, marks, et))))
+                    _plain(p.get('title')), roast, None, os.path.splitext(name)[0], stages)))
             except Exception:   # pylint: disable=broad-except
                 continue        # a file that cannot be read is left out
     path = os.path.join(folder, LOG_ALL_NAME)

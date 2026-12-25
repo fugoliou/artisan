@@ -48,7 +48,7 @@ from artisanlib.util import deserialize, serialize, decodeLocalStrict, encodeLoc
 if TYPE_CHECKING:
     from artisanlib.main import ApplicationWindow # pylint: disable=unused-import
 
-from artisanlib.fugo_kvalue import k_pair, k_text, k_value, log_row, phases
+from artisanlib.fugo_kvalue import fire_type, k_pair, k_text, k_value, log_row, phases, three_stages
 from artisanlib.fugo_style import (GREEN, GREEN_EDGE, ROW_CHANGED, ROW_DONE, ROW_DONE_TEXT, ROW_EDIT, corner_frame, panel_sheet,
     set_props)
 
@@ -905,8 +905,19 @@ class PlaybackController:
             now = time.localtime()
             batch = f'{qmc.roastbatchprefix}{qmc.roastbatchnr}' if qmc.roastbatchnr else ''
             name = os.path.splitext(os.path.basename(str(qmc.backgroundpath or '')))[0]
+            stages = phases(qmc.timex, qmc.temp2, qmc.timeindex, qmc.temp1)
+            params = None
+            try:   # the targets this roast was done with
+                from artisanlib import fugo_schedule   # pylint: disable=import-outside-toplevel
+                from artisanlib.fugo_roastplan import bean_key   # pylint: disable=import-outside-toplevel
+                director = next((x for x in fugo_schedule._keep if hasattr(x, 'current_path') and hasattr(x, 'plan')), None)   # pylint: disable=protected-access
+                if director is not None and director.current_path():
+                    params = director.plan.params(bean_key(director.current_path()))
+            except Exception as e: # pylint: disable=broad-except
+                _log.debug(e)
+            stages.update(three_stages(qmc.timex, qmc.temp1, qmc.temp2, qmc.timeindex, roast_args[5], fire_type(qmc.etypes), roast, params))
             log_row(folder, time.strftime('%Y-%m-%d', now), time.strftime('%H:%M', now), batch, str(qmc.title or ''),
-                roast, background, name, phases(qmc.timex, qmc.temp2, qmc.timeindex, qmc.temp1))
+                roast, background, name, stages)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 

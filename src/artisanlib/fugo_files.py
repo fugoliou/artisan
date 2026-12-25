@@ -1738,13 +1738,18 @@ class FileManagerDialog(QDialog):
             QMessageBox.information(self, '重算積分紀錄', '還沒有設定烘焙紀錄的資料夾（設定 ▾ → 自動存檔命名）。')
             return
         try:
-            path, count = rebuild_log(folder, deserialize)
+            def targets(profile:dict[str, Any]) -> dict[str, Any]|None:
+                # a record does not hold its targets: those of the background curve it was roasted with, as they are now
+                from artisanlib.fugo_roastplan import read_file_params   # pylint: disable=import-outside-toplevel
+                background = plain_text(profile.get('backgroundpath'))
+                return read_file_params(background) if background else None
+            path, count = rebuild_log(folder, deserialize, targets)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
             QMessageBox.warning(self, '重算積分紀錄', f'做不出來：{e}\n如果這個檔正用 Excel 開著，請先關掉再試。')
             return
         QMessageBox.information(self, '重算積分紀錄', f'已從 {count} 鍋烘焙紀錄算出：\n{path}\n\n'
-            '每一鍋一列，含豆溫積分、風溫積分、升溫率、一爆時間、一爆到下豆的時間。\n可以用 Excel 開。')
+            '每一鍋一列，分三段（回溫後固定段、重新大火到一爆、一爆到下豆）的升溫率、曲率和對目標的誤差。\n可以用 Excel 開。')
 
     def manage_origins(self) -> None:
         OriginsDialog(self, self.index).exec()
