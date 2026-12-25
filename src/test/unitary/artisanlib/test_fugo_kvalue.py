@@ -1,6 +1,6 @@
 """K value of the stretch with fixed settings after the turning point (FUGO CAFFÈ customisation)."""
 import math
-from artisanlib.fugo_kvalue import LOG_NAME, first_change, k_pair, k_text, k_value, log_row, turning_point
+from artisanlib.fugo_kvalue import LOG_HEAD, LOG_NAME, first_change, phases, rebuild_log, k_pair, k_text, k_value, log_row, turning_point
 
 
 def roast(k:float, et_level:float = 200.0, n:int = 400) -> tuple[list[float], list[float], list[float]]:
@@ -79,3 +79,43 @@ def test_every_roast_is_added_to_the_list(tmp_path:object) -> None:
     assert len(rows) == 3 and rows[0][7:9] == ['豆溫積分', '風溫積分']
     assert rows[1][2:4] == ['#623', '花魁'] and float(rows[1][7]) == round(b['bt_area'], 1) and float(rows[1][14]) == round(a['bt_area'], 1)
     assert rows[2][14] == ''
+
+
+def test_first_crack_to_drop_goes_into_the_list_and_older_lists_get_the_new_head(tmp_path:object) -> None:
+    import csv
+    import os
+    times, et, bt = roast(0.17)
+    marks = phases(times, bt, [0, 0, 300, 0, 0, 0, 390, 0])
+    assert marks['fc'] == 300 and marks['drop'] == 390 and marks['dev'] == 90
+    assert phases(times, bt, [0, 0, 0, 0, 0, 0, 390, 0])['dev'] is None       # first crack not marked
+    path = os.path.join(str(tmp_path), LOG_NAME)
+    with open(path, 'w', encoding='utf-8-sig', newline='') as f:              # a list of the version before
+        f.write(','.join(LOG_HEAD[:18]) + '\r\n' + ','.join(['x']*18) + '\r\n')
+    a = k_value(times, et, bt, 0)
+    assert a
+    log_row(str(tmp_path), '2026-12-26', '10:00', '#641', '花魁', a, None, '', marks)
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        rows = list(csv.reader(f))
+    assert rows[0] == list(LOG_HEAD) and len(rows) == 3 and rows[1] == ['x']*18
+    named = dict(zip(rows[0], rows[2], strict=True))
+    assert named['一爆到下豆(秒)'] == '90' and named['一爆(入豆後秒)'] == '300' and float(named['升溫率(度/分)']) > 0
+
+
+def test_the_list_is_worked_out_anew_from_the_roast_records(tmp_path:object) -> None:
+    import csv
+    times, et, bt = roast(0.17)
+    profiles = {
+        'a.alog': {'timex': times, 'temp1': et, 'temp2': bt, 'timeindex': [0, 0, 300, 0, 0, 0, 390, 0], 'title': '花魁',
+            'roastbatchnr': 626, 'roastbatchprefix': '#', 'roastepoch': 1798182000},
+        'b.alog': {'timex': times, 'temp1': et, 'temp2': bt, 'timeindex': [0, 0, 0, 0, 0, 0, 0, 0], 'roastepoch': 1798182900},   # no DROP
+        'c.alog': {'timex': times, 'temp1': et, 'temp2': bt, 'timeindex': [0, 0, 280, 0, 0, 0, 380, 0], 'title': '潤如玉',
+            'roastbatchnr': 625, 'roastbatchprefix': '#', 'roastepoch': 1798181000}}
+    import os
+    for name in profiles:
+        open(os.path.join(str(tmp_path), name), 'w').close()
+    path, count = rebuild_log(str(tmp_path), lambda p: profiles[os.path.basename(p)])
+    assert count == 2
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        rows = list(csv.DictReader(f))
+    assert [r['批次'] for r in rows] == ['#625', '#626']                      # in the order they were roasted
+    assert rows[0]['一爆到下豆(秒)'] == '100' and rows[1]['一爆到下豆(秒)'] == '90' and rows[1]['檔名'] == 'a'

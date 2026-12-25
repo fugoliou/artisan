@@ -48,7 +48,7 @@ from artisanlib.util import deserialize, serialize, decodeLocalStrict, encodeLoc
 if TYPE_CHECKING:
     from artisanlib.main import ApplicationWindow # pylint: disable=unused-import
 
-from artisanlib.fugo_kvalue import k_pair, k_text, log_row
+from artisanlib.fugo_kvalue import k_pair, k_text, k_value, log_row, phases
 from artisanlib.fugo_style import (GREEN, GREEN_EDGE, ROW_CHANGED, ROW_DONE, ROW_DONE_TEXT, ROW_EDIT, corner_frame, panel_sheet,
     set_props)
 
@@ -895,7 +895,10 @@ class PlaybackController:
         (FUGO_積分紀錄.csv in the folder of the roast records)."""
         qmc = self.aw.qmc
         try:
-            roast, background = k_values(qmc)
+            # (each over its own stretch here: the list is there to compare roasts with one another)
+            roast_args, background_args = k_args(qmc)
+            roast = k_value(*roast_args)
+            background = k_value(*background_args) if background_args is not None else None
             folder = str(qmc.autosavepath or '')
             if roast is None or not folder or not os.path.isdir(folder):
                 return
@@ -903,7 +906,7 @@ class PlaybackController:
             batch = f'{qmc.roastbatchprefix}{qmc.roastbatchnr}' if qmc.roastbatchnr else ''
             name = os.path.splitext(os.path.basename(str(qmc.backgroundpath or '')))[0]
             log_row(folder, time.strftime('%Y-%m-%d', now), time.strftime('%H:%M', now), batch, str(qmc.title or ''),
-                roast, background, name)
+                roast, background, name, phases(qmc.timex, qmc.temp2, qmc.timeindex))
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
@@ -1424,8 +1427,8 @@ class SetpointList(QWidget):
             _log.exception(e)
 
 
-def k_values(qmc:Any) -> tuple[dict[str, Any]|None, dict[str, Any]|None]:
-    """K value of the roast in memory and of the background, over the same stretch (see fugo_kvalue.py)."""
+def k_args(qmc:Any) -> tuple[tuple[Any, ...], tuple[Any, ...]|None]:
+    """What fugo_kvalue.k_value() needs of the roast in memory and of the background (None without one)."""
     roast = (qmc.timex, qmc.temp1, qmc.temp2, int(qmc.timeindex[0]), int(qmc.timeindex[6]),
         list(zip([int(i) for i in qmc.specialevents], [int(t) for t in qmc.specialeventstype],
             [float(v) for v in qmc.specialeventsvalue], strict=False)))
@@ -1434,7 +1437,11 @@ def k_values(qmc:Any) -> tuple[dict[str, Any]|None, dict[str, Any]|None]:
         background = (qmc.timeB, qmc.temp1B, qmc.temp2B, int(qmc.timeindexB[0]), int(qmc.timeindexB[6]),
             list(zip([int(i) for i in qmc.backgroundEvents], [int(t) for t in qmc.backgroundEtypes],
                 [float(v) for v in qmc.backgroundEvalues], strict=False)))
-    return k_pair(roast, background)
+    return roast, background
+
+def k_values(qmc:Any) -> tuple[dict[str, Any]|None, dict[str, Any]|None]:
+    """For the panel: the values of the roast in memory and of the background, over the same stretch."""
+    return k_pair(*k_args(qmc))
 
 
 def hide_plus_icon(aw:'ApplicationWindow') -> None:

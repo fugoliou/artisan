@@ -737,7 +737,8 @@ class FileManagerDialog(QDialog):
         # things set up once in a while are behind one button, so the row fits a narrow window
         self.setup_menu = QMenu(self)
         for text, action in (('整理檔名（依豆單改成 國家_豆名_公斤kg）', self.tidy_names), ('國家順序', self.manage_origins),
-                ('自動存檔命名', self.autosave_naming), ('資料夾', self.manage_folders)):
+                ('自動存檔命名', self.autosave_naming), ('資料夾', self.manage_folders),
+                ('重算積分紀錄（所有烘焙紀錄）', self.rebuild_integrals)):
             entry = self.setup_menu.addAction(text)
             if entry is not None:
                 entry.triggered.connect(lambda _=False, a=action: a())
@@ -1713,6 +1714,22 @@ class FileManagerDialog(QDialog):
                 self._follow_background(old, new)
             self.selected = []
             self.rescan()
+
+    def rebuild_integrals(self) -> None:
+        """The list of bean and exhaust temperature integrals worked out anew from every roast record."""
+        from artisanlib.fugo_kvalue import rebuild_log   # pylint: disable=import-outside-toplevel
+        folder = str(self.aw.qmc.autosavepath or '')
+        if not folder or not os.path.isdir(folder):
+            QMessageBox.information(self, '重算積分紀錄', '還沒有設定烘焙紀錄的資料夾（設定 ▾ → 自動存檔命名）。')
+            return
+        try:
+            path, count = rebuild_log(folder, deserialize)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+            QMessageBox.warning(self, '重算積分紀錄', f'做不出來：{e}\n如果這個檔正用 Excel 開著，請先關掉再試。')
+            return
+        QMessageBox.information(self, '重算積分紀錄', f'已從 {count} 鍋烘焙紀錄算出：\n{path}\n\n'
+            '每一鍋一列，含豆溫積分、風溫積分、升溫率、一爆時間、一爆到下豆的時間。\n可以用 Excel 開。')
 
     def manage_origins(self) -> None:
         OriginsDialog(self, self.index).exec()

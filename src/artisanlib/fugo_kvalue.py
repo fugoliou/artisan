@@ -122,27 +122,102 @@ def k_text(roast:dict[str, Any]|None, background:dict[str, Any]|None) -> str:
 
 
 LOG_NAME: Final[str] = 'FUGO_積分紀錄.csv'
+LOG_ALL_NAME: Final[str] = 'FUGO_積分紀錄_全部.csv'
 LOG_HEAD: Final[tuple[str, ...]] = ('日期', '結束時間', '批次', '豆名', '起點(入豆後秒)', '終點(入豆後秒)', '長度(分)',
     '豆溫積分', '風溫積分', '豆溫平均', '風溫平均', '起點豆溫', '終點豆溫', 'K值',
-    '背景豆溫積分', '背景風溫積分', '背景K值', '背景檔')
+    '背景豆溫積分', '背景風溫積分', '背景K值', '背景檔',
+    # (added later, at the end, so that lists begun earlier keep their columns)
+    '升溫率(度/分)', '一爆(入豆後秒)', '下豆(入豆後秒)', '一爆到下豆(秒)', '一爆豆溫', '下豆溫')
+
+
+def phases(timex:Sequence[float], bt:Sequence[float], timeindex:Sequence[int]) -> dict[str, Any]:
+    """First crack and DROP of a roast: seconds after CHARGE, the time between them and the bean temperatures.
+    A value is None if the mark is missing."""
+    marks = list(timeindex) + [0]*8
+    n = min(len(timex), len(bt))
+    charge, fc, drop = int(marks[0]), int(marks[2]), int(marks[6])
+    def at(i:int) -> float|None:
+        return timex[i] - timex[charge] if 0 <= charge < n and 0 < i < n else None
+    fc_t, drop_t = at(fc), at(drop)
+    return {'fc': fc_t, 'drop': drop_t, 'dev': (drop_t - fc_t) if fc_t is not None and drop_t is not None and drop_t > fc_t else None,
+        'fc_bt': float(bt[fc]) if fc_t is not None else None, 'drop_bt': float(bt[drop]) if drop_t is not None else None}
+
+
+def _row(when:str, clock:str, batch:str, bean:str, roast:dict[str, Any], background:dict[str, Any]|None,
+        background_name:str, marks:dict[str, Any]|None) -> list[Any]:
+    b = background or {}
+    m = marks or {}
+    def number(value:Any, digits:int = 1) -> str:
+        return '' if value is None else f'{value:.{digits}f}'
+    rise = (roast['bt_end'] - roast['bt_start']) / roast['minutes'] if roast['minutes'] > 0 else None
+    return [when, clock, batch, bean, round(roast['start']), round(roast['end']), f"{roast['minutes']:.2f}",
+        f"{roast['bt_area']:.1f}", f"{roast['et_area']:.1f}", f"{roast['bt_mean']:.1f}", f"{roast['et_mean']:.1f}",
+        f"{roast['bt_start']:.1f}", f"{roast['bt_end']:.1f}", f"{roast['k']:.3f}",
+        number(b.get('bt_area')), number(b.get('et_area')), number(b.get('k'), 3), background_name,
+        number(rise, 2), number(m.get('fc'), 0), number(m.get('drop'), 0), number(m.get('dev'), 0),
+        number(m.get('fc_bt')), number(m.get('drop_bt'))]
+
 
 def log_row(folder:str, when:str, clock:str, batch:str, bean:str, roast:dict[str, Any], background:dict[str, Any]|None,
-        background_name:str = '') -> str:
+        background_name:str = '', marks:dict[str, Any]|None = None) -> str:
     """Adds the values of a finished roast to the list kept in a folder (a table Excel opens). Returns its path."""
     import csv   # pylint: disable=import-outside-toplevel
     import os    # pylint: disable=import-outside-toplevel
     path = os.path.join(folder, LOG_NAME)
     fresh = not os.path.isfile(path)
+    if not fresh:   # a list begun with fewer columns gets the head of today
+        with open(path, encoding='utf-8-sig', newline='') as f:
+            lines = f.read().split('\n')
+        if lines and LOG_HEAD[-1] not in lines[0]:
+            lines[0] = ','.join(LOG_HEAD) + ('\r' if lines[0].endswith('\r') else '')
+            with open(path, 'w', encoding='utf-8-sig', newline='') as f:
+                f.write('\n'.join(lines))
     with open(path, 'a', newline='', encoding='utf-8-sig' if fresh else 'utf-8') as f:
         writer = csv.writer(f)
         if fresh:
             writer.writerow(LOG_HEAD)
-        b = background or {}
-        writer.writerow([when, clock, batch, bean, round(roast['start']), round(roast['end']), f"{roast['minutes']:.2f}",
-            f"{roast['bt_area']:.1f}", f"{roast['et_area']:.1f}", f"{roast['bt_mean']:.1f}", f"{roast['et_mean']:.1f}",
-            f"{roast['bt_start']:.1f}", f"{roast['bt_end']:.1f}", f"{roast['k']:.3f}",
-            f"{b['bt_area']:.1f}" if b else '', f"{b['et_area']:.1f}" if b else '', f"{b['k']:.3f}" if b else '', background_name])
+        writer.writerow(_row(when, clock, batch, bean, roast, background, background_name, marks))
     return path
+
+
+def rebuild_log(folder:str, load:Any) -> tuple[str, int]:
+    """Works out the list anew from every roast record (.alog) in a folder and the folders in it, into
+    FUGO_積分紀錄_全部.csv: also the roasts done before the list was kept. load(path) reads a profile.
+    Returns the path and the number of roasts listed."""
+    import csv    # pylint: disable=import-outside-toplevel
+    import os     # pylint: disable=import-outside-toplevel
+    import time   # pylint: disable=import-outside-toplevel
+    rows:list[tuple[float, list[Any]]] = []
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            if not name.lower().endswith('.alog'):
+                continue
+            try:
+                p = load(os.path.join(root, name))
+                timex, et, bt = p.get('timex', []), p.get('temp1', []), p.get('temp2', [])
+                marks = list(p.get('timeindex', [])) + [0]*8
+                if int(marks[0]) < 0 or int(marks[6]) <= 0:
+                    continue   # not a finished roast
+                events = list(zip([int(i) for i in p.get('specialevents', [])], [int(t) for t in p.get('specialeventstype', [])],
+                    [float(v) for v in p.get('specialeventsvalue', [])], strict=False))
+                roast = k_value(timex, et, bt, int(marks[0]), int(marks[6]), events)
+                if roast is None:
+                    continue
+                epoch = float(p.get('roastepoch') or os.path.getmtime(os.path.join(root, name)))
+                end = time.localtime(epoch + (timex[-1] - timex[0] if timex else 0))
+                nr = int(p.get('roastbatchnr') or 0)
+                batch = f"{p.get('roastbatchprefix') or ''}{nr}" if nr else ''
+                rows.append((epoch, _row(time.strftime('%Y-%m-%d', end), time.strftime('%H:%M', end), batch,
+                    str(p.get('title') or ''), roast, None, os.path.splitext(name)[0], phases(timex, bt, marks))))
+            except Exception:   # pylint: disable=broad-except
+                continue        # a file that cannot be read is left out
+    path = os.path.join(folder, LOG_ALL_NAME)
+    with open(path, 'w', newline='', encoding='utf-8-sig') as f:
+        writer = csv.writer(f)
+        writer.writerow([x if x != '背景檔' else '檔名' for x in LOG_HEAD])
+        for _epoch, row in sorted(rows, key=lambda r: r[0]):
+            writer.writerow(row)
+    return path, len(rows)
 
 
 def k_pair(roast_args:tuple[Any, ...]|None, background_args:tuple[Any, ...]|None) -> tuple[dict[str, Any]|None, dict[str, Any]|None]:
