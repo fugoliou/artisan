@@ -137,3 +137,10 @@ def test_rename_batch_and_undo(index:FileIndex, tmp_path:Any) -> None:
     undone, errors = index.undo_last_rename()
     assert errors == [] and os.path.isfile(a) and not os.path.exists(new) and index.favourite(a)
     assert index.last_rename() == []
+
+
+def test_a_title_escaped_by_artisan_reads_as_the_bean() -> None:
+    from artisanlib.fugo_fileindex import extract_meta, plain_text
+    assert plain_text('\\u82b1\\u9b41') == '花魁'
+    assert plain_text('花魁') == '花魁' and plain_text('Guji Shakiso') == 'Guji Shakiso' and plain_text(None) == ''
+    assert extract_meta({'title': '\\u6f64\\u5982\\u7389'})['title'] == '潤如玉'

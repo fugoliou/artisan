@@ -1148,6 +1148,8 @@ _keep:list[Any] = [] # module level references keep the widgets and the timer al
 def install_schedule(aw:'ApplicationWindow', playback_panel:Any) -> SchedulePanel|None:
     try:
         fugo_files.ensure_autosave(aw)
+        for wait in (3000, 15000):   # again once Artisan has read its own settings
+            QTimer.singleShot(wait, lambda: fugo_files.ensure_autosave(aw))
         plan = RoastPlan(os.path.join(getDataDirectory(), PLAN_FILENAME))
         director = RoastDirector(aw, plan)
         panel = SchedulePanel(aw, director)

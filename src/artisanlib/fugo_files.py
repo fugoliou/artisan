@@ -36,7 +36,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboB
 
 from artisanlib.util import deserialize, getDataDirectory
 from artisanlib.fugo_beans import NO_REGION, build_name, group_key, parse_name, split_version, regions as catalogue_regions, suggest_fields
-from artisanlib.fugo_fileindex import (BACKGROUND, INDEX_FILENAME, NO_KG, RECORD, UNTAGGED, FileIndex, curve_points, extract_meta,
+from artisanlib.fugo_fileindex import (plain_text, BACKGROUND, INDEX_FILENAME, NO_KG, RECORD, UNTAGGED, FileIndex, curve_points, extract_meta,
     format_seconds, kg_label, kg_sort_key, norm)
 
 if TYPE_CHECKING:
@@ -144,18 +144,22 @@ RECORD_FOLDER: Final[str] = 'FUGO烘焙紀錄'
 
 def ensure_autosave(aw:'ApplicationWindow') -> None:
     """Every roast is saved by itself with the date, the time, the bean and the batch number in its name.
-    Set once; what is chosen later in 設定 ▾ → 自動存檔命名 (also switching it off) is left alone."""
+    Looked after at every start (Artisan reads its own settings late, which may bring an older naming back),
+    until the naming is chosen in 設定 ▾ → 自動存檔命名: from then on that choice is left alone."""
     try:
         index = FileIndex(os.path.join(getDataDirectory() or os.path.expanduser('~'), INDEX_FILENAME))
-        if index.data.get('autosave_set'):
+        if index.data.get('autosave_chosen'):
             return
         qmc = aw.qmc
         folder = str(qmc.autosavepath or '')
         if not folder or not os.path.isdir(folder):
             folder = os.path.join(aw.getDefaultPath() or os.path.expanduser('~'), RECORD_FOLDER)
             os.makedirs(folder, exist_ok=True)
+        if qmc.autosavepath == folder and qmc.autosaveflag and '~title' in str(qmc.autosaveprefix):
+            return   # as wanted already
         qmc.autosavepath = folder
-        qmc.autosaveprefix = RECORD_TEMPLATE
+        if '~title' not in str(qmc.autosaveprefix):   # the bean is in the name of every record
+            qmc.autosaveprefix = RECORD_TEMPLATE
         qmc.autosaveflag = 1
         index.add_folder(folder)
         index.data['autosave_set'] = True
@@ -448,6 +452,15 @@ class AutosaveDialog(QDialog):
         qmc.autosaveprefix = self.template.text()
         qmc.autosavepath = self.folder.text()
         qmc.autosaveflag = 1 if self.enabled.isChecked() else 0
+        try:   # chosen by hand: not set back at the next start
+            index = FileIndex(os.path.join(getDataDirectory() or os.path.expanduser('~'), INDEX_FILENAME))
+            index.data['autosave_chosen'] = True
+            index.save()
+            page = globals().get('_start_page')
+            if page is not None:
+                page.index.data['autosave_chosen'] = True
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
         self.accept()
 
 
@@ -1375,7 +1388,7 @@ class FileManagerDialog(QDialog):
     @staticmethod
     def _record_bean(e:Entry) -> str:
         """The bean a roast record is of: the title it was saved with, else what its file name says."""
-        title = str(e.meta.get('title') or '').strip()
+        title = plain_text(e.meta.get('title')).strip()   # (lists read earlier may still hold it escaped)
         if title and title != 'Roaster Scope':
             return title
         parts = [x for x in e.name.split('_') if x and not re.fullmatch(r'[\d-]+|#?\d+', x)]
@@ -1439,7 +1452,7 @@ class FileManagerDialog(QDialog):
         if self.kind == BACKGROUND:
             return [(e.name, e.name.lower()), (e.origin, e.origin), (e.kg_group, kg_sort_key(e.kg_group)),
                 (format_seconds(duration), duration or 0), (e.date_text[:10], e.epoch), ('★' if e.favourite else '', not e.favourite)]
-        title = str(e.meta.get('title') or e.name)
+        title = plain_text(e.meta.get('title')) or e.name
         batch = str(e.meta.get('batch', ''))
         return [(e.date_text, e.epoch), (title, title.lower()), (batch, batch), (kg_text, e.kg or 0),
             (format_seconds(duration), duration or 0), (e.origin, e.origin),
@@ -1513,10 +1526,12 @@ class FileManagerDialog(QDialog):
         unit = '°' + str(meta.get('unit', 'C'))
         self.p_name.setText(('★ ' if one.favourite else '') + one.name)
         sub = [one.origin, one.kg_group, one.date_text]
+        if one.kind == RECORD:   # a record tells the bean it is of, first of all
+            sub = [self._record_bean(one), one.kg_group if one.kg is not None else '', one.date_text]
         if meta.get('batch'):
             sub.insert(0, str(meta['batch']))
         if meta.get('beans'):
-            sub.append(str(meta['beans']))
+            sub.append(plain_text(meta['beans']))
         self.p_sub.setText('　'.join(s for s in sub if s))
         def temp(v:Any) -> str:
             return '--' if v is None else f'{float(v):.1f}{unit}'

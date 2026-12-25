@@ -130,6 +130,17 @@ LOG_HEAD: Final[tuple[str, ...]] = ('日期', '結束時間', '批次', '豆名'
     '升溫率(度/分)', '一爆(入豆後秒)', '下豆(入豆後秒)', '一爆到下豆(秒)', '一爆豆溫', '下豆溫')
 
 
+def _plain(text:Any) -> str:
+    """A text of a profile file as it reads (Artisan escapes the characters beyond ASCII: \\u82b1 for 花)."""
+    text = str(text or '')
+    if '\\' in text and text.isascii():
+        try:
+            return text.encode('ascii').decode('unicode_escape')
+        except Exception: # pylint: disable=broad-except
+            return text
+    return text
+
+
 def phases(timex:Sequence[float], bt:Sequence[float], timeindex:Sequence[int]) -> dict[str, Any]:
     """First crack and DROP of a roast: seconds after CHARGE, the time between them and the bean temperatures.
     A value is None if the mark is missing."""
@@ -208,7 +219,7 @@ def rebuild_log(folder:str, load:Any) -> tuple[str, int]:
                 nr = int(p.get('roastbatchnr') or 0)
                 batch = f"{p.get('roastbatchprefix') or ''}{nr}" if nr else ''
                 rows.append((epoch, _row(time.strftime('%Y-%m-%d', end), time.strftime('%H:%M', end), batch,
-                    str(p.get('title') or ''), roast, None, os.path.splitext(name)[0], phases(timex, bt, marks))))
+                    _plain(p.get('title')), roast, None, os.path.splitext(name)[0], phases(timex, bt, marks))))
             except Exception:   # pylint: disable=broad-except
                 continue        # a file that cannot be read is left out
     path = os.path.join(folder, LOG_ALL_NAME)

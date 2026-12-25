@@ -94,12 +94,24 @@ def format_seconds(seconds:float|None) -> str:
     s = round(seconds)
     return f'{s // 60:02d}:{s % 60:02d}'
 
+def plain_text(text:Any) -> str:
+    """Artisan writes texts into its files with the characters beyond ASCII escaped (\\u82b1\\u9b41 for 花魁):
+    the text as it reads."""
+    text = str(text or '')
+    if '\\' in text and text.isascii():
+        try:
+            return text.encode('ascii').decode('unicode_escape')
+        except Exception: # pylint: disable=broad-except
+            return text
+    return text
+
+
 def extract_meta(profile:dict[str, Any]) -> dict[str, Any]:
     """Key data of a profile as shown in the lists and the preview."""
     meta:dict[str, Any] = {}
-    meta['title'] = str(profile.get('title', '') or '')
-    meta['beans'] = str(profile.get('beans', '') or '').split('\n')[0]
-    meta['notes'] = str(profile.get('roastingnotes', '') or '').replace('\n', ' ')[:200]
+    meta['title'] = plain_text(profile.get('title', ''))
+    meta['beans'] = plain_text(profile.get('beans', '')).split('\n')[0]
+    meta['notes'] = plain_text(profile.get('roastingnotes', '')).replace('\n', ' ')[:200]
     meta['kg'] = weight_in_kg(profile.get('weight'))
     nr = profile.get('roastbatchnr', 0) or 0
     meta['batch'] = f"{profile.get('roastbatchprefix', '') or ''}{nr}" if nr else ''
