@@ -48,7 +48,7 @@ from artisanlib.util import deserialize, serialize, decodeLocalStrict, encodeLoc
 if TYPE_CHECKING:
     from artisanlib.main import ApplicationWindow # pylint: disable=unused-import
 
-from artisanlib.fugo_kvalue import k_pair, k_text
+from artisanlib.fugo_kvalue import k_pair, k_text, log_row
 from artisanlib.fugo_style import (GREEN, GREEN_EDGE, ROW_CHANGED, ROW_DONE, ROW_DONE_TEXT, ROW_EDIT, corner_frame, panel_sheet,
     set_props)
 
@@ -890,6 +890,23 @@ class PlaybackController:
         where = dict(zip(samples, placed, strict=True))
         return [where[int(e)] for e in qmc.backgroundEvents]
 
+    def log_integrals(self) -> None:
+        """The roast is over: its bean and exhaust temperature integrals go into the list of all roasts
+        (FUGO_積分紀錄.csv in the folder of the roast records)."""
+        qmc = self.aw.qmc
+        try:
+            roast, background = k_values(qmc)
+            folder = str(qmc.autosavepath or '')
+            if roast is None or not folder or not os.path.isdir(folder):
+                return
+            now = time.localtime()
+            batch = f'{qmc.roastbatchprefix}{qmc.roastbatchnr}' if qmc.roastbatchnr else ''
+            name = os.path.splitext(os.path.basename(str(qmc.backgroundpath or '')))[0]
+            log_row(folder, time.strftime('%Y-%m-%d', now), time.strftime('%H:%M', now), batch, str(qmc.title or ''),
+                roast, background, name)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
     def watch_roast_end(self) -> None:
         """Called periodically: on roast end save modified events to a new file and restore the loaded background."""
         qmc = self.aw.qmc
@@ -905,6 +922,7 @@ class PlaybackController:
                 # a new roast starts: a manual takeover of the previous roast must not silently disable playback
                 self.resume_playback()
             if self._was_start and not start:
+                self.log_integrals()
                 if self._paused_by_us:
                     self.resume_playback()
                 pending, self.pending_save = self.pending_save, None
@@ -1524,10 +1542,9 @@ class PlaybackPanel(QDockWidget):
         self.k_line.setStyleSheet(f'font-family: {MONO_FONT}; font-size: 14px; font-weight: 600; color: {NAVY};'
             ' background: #EEF1F4; border: 1px solid #BFC6CC; border-radius: 4px; padding: 3px 6px;')
         self.k_line.setToolTip('回溫點後 45 秒起，到火力／風量第一次改變為止（最長 5 分鐘）這一段：\n'
-            'K值 = 豆溫上升度數 ÷（出風溫 − 豆溫）對時間的積分，單位是每分鐘。\n'
-            'K值低：這一鍋的豆子比較難吸熱（量多、含水高、密度高）。\n'
-            '出風均溫低：同樣的火力風量下，燃燒供熱比較弱（瓦斯壓力、環境溫度）。\n'
-            '括號是和背景曲線同一段相比的差。')
+            '豆溫積分 = 豆溫對時間的積分；風溫積分 = 出風溫對時間的積分。單位是「度 × 分鐘」，兩個分開算。\n'
+            '括號是和背景曲線同一段時間相比的差。\n'
+            '每一鍋結束時會記到烘焙紀錄資料夾的 FUGO_積分紀錄.csv（可用 Excel 開）。')
         self.k_line.setVisible(False)
         self._k_key:Any = None
         layout.addWidget(self.k_line)

@@ -1,6 +1,6 @@
 """K value of the stretch with fixed settings after the turning point (FUGO CAFFÈ customisation)."""
 import math
-from artisanlib.fugo_kvalue import first_change, k_pair, k_text, k_value, turning_point
+from artisanlib.fugo_kvalue import LOG_NAME, first_change, k_pair, k_text, k_value, log_row, turning_point
 
 
 def roast(k:float, et_level:float = 200.0, n:int = 400) -> tuple[list[float], list[float], list[float]]:
@@ -28,7 +28,12 @@ def test_a_batch_that_takes_up_less_heat_has_a_lower_k_and_a_weak_burner_a_lower
     assert a and b and c
     assert b['k'] < a['k'] and math.isclose(c['k'], a['k'], rel_tol=0.01)   # K does not depend on the burner
     assert c['et_mean'] < a['et_mean'] - 10
-    assert '（-18%）' in k_text(b, a) and '（-15°）' in k_text(c, a)
+    # bean and exhaust temperature are told apart: each has its own integral, in degrees x minutes
+    assert math.isclose(a['bt_area'], a['bt_mean'] * a['minutes']) and math.isclose(a['et_area'], a['et_mean'] * a['minutes'])
+    assert b['bt_area'] < a['bt_area'] and math.isclose(b['et_area'], a['et_area'])   # the bean warmed less, the air was the same
+    assert c['et_area'] < a['et_area']                                                 # the weak burner: less in the air
+    lines = k_text(b, a).split('\n')
+    assert lines[0].startswith('豆溫積分') and '（-' in lines[0] and lines[1].startswith('風溫積分') and '（+0.0%）' in lines[1]
 
 
 def test_the_stretch_ends_where_fire_or_air_change() -> None:
@@ -58,3 +63,19 @@ def test_roast_and_background_are_compared_over_the_same_stretch() -> None:
     assert math.isclose(r['end'], 200, abs_tol=1) and math.isclose(b['end'], 200, abs_tol=1)
     assert math.isclose(r['k'], b['k'], rel_tol=1e-6)           # the same curve over the same stretch: the same K
     assert k_pair(None, None) == (None, None)
+
+
+def test_every_roast_is_added_to_the_list(tmp_path:object) -> None:
+    import csv
+    import os
+    a = k_value(*roast(0.17), 0)
+    b = k_value(*roast(0.14), 0)
+    assert a and b
+    path = log_row(str(tmp_path), '2026-12-25', '14:20', '#623', '花魁', b, a, '衣索比亞_花魁_5kg')
+    log_row(str(tmp_path), '2026-12-25', '14:40', '#624', '花魁', a, None)
+    assert os.path.basename(path) == LOG_NAME
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        rows = list(csv.reader(f))
+    assert len(rows) == 3 and rows[0][7:9] == ['豆溫積分', '風溫積分']
+    assert rows[1][2:4] == ['#623', '花魁'] and float(rows[1][7]) == round(b['bt_area'], 1) and float(rows[1][14]) == round(a['bt_area'], 1)
+    assert rows[2][14] == ''

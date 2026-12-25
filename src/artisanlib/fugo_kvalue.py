@@ -84,7 +84,7 @@ def k_value(timex:Sequence[float], et:Sequence[float], bt:Sequence[float], charg
         complete = True
     if limit <= start or timex[limit] - timex[start] < MIN_SECONDS:
         return None
-    area = et_sum = seconds = 0.0
+    area = et_sum = bt_sum = seconds = 0.0
     for i in range(start, limit):
         a, b = (et[i], bt[i]), (et[i + 1], bt[i + 1])
         if any(v is None or v == -1 for v in (*a, *b)):
@@ -92,29 +92,57 @@ def k_value(timex:Sequence[float], et:Sequence[float], bt:Sequence[float], charg
         dt = timex[i + 1] - timex[i]
         area += ((a[0] - a[1]) + (b[0] - b[1])) / 2 * dt
         et_sum += (a[0] + b[0]) / 2 * dt
+        bt_sum += (a[1] + b[1]) / 2 * dt
         seconds += dt
     if seconds < MIN_SECONDS or area <= 0:
         return None
+    # bt_area and et_area: the integrals of bean and exhaust temperature over the stretch (degrees x minutes),
+    # each on its own; minutes: the length they were taken over
     return {'k': (bt[limit] - bt[start]) / (area / 60.0), 'et_mean': et_sum / seconds, 'gap_mean': area / seconds,
+        'bt_area': bt_sum / 60.0, 'et_area': et_sum / 60.0, 'bt_mean': bt_sum / seconds, 'minutes': seconds / 60.0,
         'bt_start': float(bt[start]), 'bt_end': float(bt[limit]),
         'start': timex[start] - timex[charge], 'end': timex[limit] - timex[charge], 'complete': complete}
 
 
 def k_text(roast:dict[str, Any]|None, background:dict[str, Any]|None) -> str:
-    """One line for the panel: K of this roast against that of the background, and the mean exhaust temperatures."""
+    """Two lines for the panel: the integral of the bean temperature and that of the exhaust temperature over
+    the stretch, each on its own, against those of the background."""
     if roast is None and background is None:
         return ''
     if roast is None:
         assert background is not None
-        return f"K值　背景 {background['k']:.3f}　出風均溫 {background['et_mean']:.0f}°"
-    text = f"K值 {roast['k']:.3f}" + ('' if roast['complete'] else '（計算中）')
-    if background is not None and background['k'] > 0:
-        change = (roast['k'] / background['k'] - 1) * 100
-        text += f"　背景 {background['k']:.3f}（{change:+.0f}%）"
-    text += f"\n出風均溫 {roast['et_mean']:.0f}°"
-    if background is not None:
-        text += f"　背景 {background['et_mean']:.0f}°（{roast['et_mean'] - background['et_mean']:+.0f}°）"
-    return text
+        return f"豆溫積分 背景 {background['bt_area']:.1f}\n風溫積分 背景 {background['et_area']:.1f}"
+    lines = []
+    for name, key in (('豆溫積分', 'bt_area'), ('風溫積分', 'et_area')):
+        text = f'{name} {roast[key]:.1f}'
+        if background is not None and background[key] > 0:
+            text += f"　背景 {background[key]:.1f}（{(roast[key] / background[key] - 1) * 100:+.1f}%）"
+        lines.append(text)
+    return '\n'.join(lines) + ('' if roast['complete'] else '\n（計算中）')
+
+
+LOG_NAME: Final[str] = 'FUGO_積分紀錄.csv'
+LOG_HEAD: Final[tuple[str, ...]] = ('日期', '結束時間', '批次', '豆名', '起點(入豆後秒)', '終點(入豆後秒)', '長度(分)',
+    '豆溫積分', '風溫積分', '豆溫平均', '風溫平均', '起點豆溫', '終點豆溫', 'K值',
+    '背景豆溫積分', '背景風溫積分', '背景K值', '背景檔')
+
+def log_row(folder:str, when:str, clock:str, batch:str, bean:str, roast:dict[str, Any], background:dict[str, Any]|None,
+        background_name:str = '') -> str:
+    """Adds the values of a finished roast to the list kept in a folder (a table Excel opens). Returns its path."""
+    import csv   # pylint: disable=import-outside-toplevel
+    import os    # pylint: disable=import-outside-toplevel
+    path = os.path.join(folder, LOG_NAME)
+    fresh = not os.path.isfile(path)
+    with open(path, 'a', newline='', encoding='utf-8-sig' if fresh else 'utf-8') as f:
+        writer = csv.writer(f)
+        if fresh:
+            writer.writerow(LOG_HEAD)
+        b = background or {}
+        writer.writerow([when, clock, batch, bean, round(roast['start']), round(roast['end']), f"{roast['minutes']:.2f}",
+            f"{roast['bt_area']:.1f}", f"{roast['et_area']:.1f}", f"{roast['bt_mean']:.1f}", f"{roast['et_mean']:.1f}",
+            f"{roast['bt_start']:.1f}", f"{roast['bt_end']:.1f}", f"{roast['k']:.3f}",
+            f"{b['bt_area']:.1f}" if b else '', f"{b['et_area']:.1f}" if b else '', f"{b['k']:.3f}" if b else '', background_name])
+    return path
 
 
 def k_pair(roast_args:tuple[Any, ...]|None, background_args:tuple[Any, ...]|None) -> tuple[dict[str, Any]|None, dict[str, Any]|None]:
